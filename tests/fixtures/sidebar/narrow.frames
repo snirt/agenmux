@@ -1,0 +1,84 @@
+sidebar 30x24
+\e[2;2H\e[48;5;236m\e[1magenmux dev (2000-01-01 00:0\e[22m\e[38;5;245m\e[22m\e[0m\e[K
+\e[2G\e[1;34mdemo\e[0m\e[K
+\e[2G\e[48;5;238m   \e[31m!\e[0m\e[48;5;238m \e[1mpi\e[0m\e[48;5;238m \e[38;5;245m1.1 中文資料庫同步服\e[0m\e[48;5;238m\e[0m\e[K
+\e[2G\e[48;2;38;32;16m \e[1;33m❯\e[0m\e[48;2;38;32;16m \e[33m>\e[0m\e[48;2;38;32;16m \e[1mpi\e[0m\e[48;2;38;32;16m \e[38;5;245m1.2 👩‍💻🧪テストラン\e[0m\e[48;2;38;32;16m\e[0m\e[K
+\e[2G\e[48;5;238m   \e[32m.\e[0m\e[48;5;238m \e[1mpi\e[0m\e[48;5;238m \e[38;5;245m1.3 é 문\e[0m\e[48;5;238m            \e[0m\e[K
+\e[2G   \e[32m*\e[0m \e[1mpi\e[0m \e[38;5;245m1.4 日本語ビルド\e[0m\e[K
+\e[2G\e[K
+\e[2G\e[K
+\e[2G\e[K
+\e[2G\e[K
+\e[2G\e[K
+\e[2G\e[K
+\e[2G\e[K
+\e[2G\e[K
+\e[2G\e[K
+\e[2G\e[K
+\e[2G\e[K
+\e[2G\e[K
+\e[2G\e[K
+\e[2G\e[K
+\e[2G\e[K
+\e[2G\e[34m› 2 selected · yy copy · esc\e[0m\e[K\e[J\e[1;1H\e[34m┌────────────────────────────┐\e[0m\e[2;1H\e[34m│\e[0m\e[2;30H\e[34m│\e[0m\e[3;1H\e[34m│\e[0m\e[3;30H\e[34m│\e[0m\e[4;1H\e[34m│\e[0m\e[4;30H\e[34m│\e[0m\e[5;1H\e[34m│\e[0m\e[5;30H\e[34m│\e[0m\e[6;1H\e[34m│\e[0m\e[6;30H\e[34m│\e[0m\e[7;1H\e[34m│\e[0m\e[7;30H\e[34m│\e[0m\e[8;1H\e[34m│\e[0m\e[8;30H\e[34m│\e[0m\e[9;1H\e[34m│\e[0m\e[9;30H\e[34m│\e[0m\e[10;1H\e[34m│\e[0m\e[10;30H\e[34m│\e[0m\e[11;1H\e[34m│\e[0m\e[11;30H\e[34m│\e[0m\e[12;1H\e[34m│\e[0m\e[12;30H\e[34m│\e[0m\e[13;1H\e[34m│\e[0m\e[13;30H\e[34m│\e[0m\e[14;1H\e[34m│\e[0m\e[14;30H\e[34m│\e[0m\e[15;1H\e[34m│\e[0m\e[15;30H\e[34m│\e[0m\e[16;1H\e[34m│\e[0m\e[16;30H\e[34m│\e[0m\e[17;1H\e[34m│\e[0m\e[17;30H\e[34m│\e[0m\e[18;1H\e[34m│\e[0m\e[18;30H\e[34m│\e[0m\e[19;1H\e[34m│\e[0m\e[19;30H\e[34m│\e[0m\e[20;1H\e[34m│\e[0m\e[20;30H\e[34m│\e[0m\e[21;1H\e[34m│\e[0m\e[21;30H\e[34m│\e[0m\e[22;1H\e[34m│\e[0m\e[22;30H\e[34m│\e[0m\e[23;1H\e[34m│\e[0m\e[23;30H\e[34m│\e[0m\e[24;1H\e[34m└────────────────────────────┘\e[0m
+rows: - | - | - | %1 1 0 | %2 2 1 | %3 3 0 | %4 4 0 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | -
+
+help 30x24
+\e[2J\e[2;2H\e[48;5;236m\e[1magenmux dev (2000-01-01 00:0\e[0m\e[48;5;236m\e[0m
+\e[2G
+\e[2G\e[1mstatus\e[0m
+\e[2G\e[32m.\e[0m  idle
+\e[2G\e[33m>\e[0m  working
+\e[2G\e[31m!\e[0m  blocked, waiting for inpu
+\e[2G\e[32m*\e[0m  done, not viewed yet
+\e[2G
+\e[2G\e[1mkeys\e[0m
+\e[2Gj/k ↓/↑  move selection
+\e[2GEnter/l  jump to agent
+\e[2G/        live search; Enter\x20
+\e[2Gf        toggle user attenti
+\e[2GEsc      clear filters / sho
+\e[2GU        update / switch ver
+\e[2Gs        application setting
+\e[2Gq/Q      close sidebar
+\e[2G?        this help
+\e[2G.        show all panes / ag
+\e[2Ggg       first visible pane
+\e[2Gyy       copy selected item\x20
+\e[2GSpace    fold branch (h/← fo
+\e[2G\e[0m\e[J\e[1;1H\e[34m┌────────────────────────────┐\e[0m\e[2;1H\e[34m│\e[0m\e[2;30H\e[34m│\e[0m\e[3;1H\e[34m│\e[0m\e[3;30H\e[34m│\e[0m\e[4;1H\e[34m│\e[0m\e[4;30H\e[34m│\e[0m\e[5;1H\e[34m│\e[0m\e[5;30H\e[34m│\e[0m\e[6;1H\e[34m│\e[0m\e[6;30H\e[34m│\e[0m\e[7;1H\e[34m│\e[0m\e[7;30H\e[34m│\e[0m\e[8;1H\e[34m│\e[0m\e[8;30H\e[34m│\e[0m\e[9;1H\e[34m│\e[0m\e[9;30H\e[34m│\e[0m\e[10;1H\e[34m│\e[0m\e[10;30H\e[34m│\e[0m\e[11;1H\e[34m│\e[0m\e[11;30H\e[34m│\e[0m\e[12;1H\e[34m│\e[0m\e[12;30H\e[34m│\e[0m\e[13;1H\e[34m│\e[0m\e[13;30H\e[34m│\e[0m\e[14;1H\e[34m│\e[0m\e[14;30H\e[34m│\e[0m\e[15;1H\e[34m│\e[0m\e[15;30H\e[34m│\e[0m\e[16;1H\e[34m│\e[0m\e[16;30H\e[34m│\e[0m\e[17;1H\e[34m│\e[0m\e[17;30H\e[34m│\e[0m\e[18;1H\e[34m│\e[0m\e[18;30H\e[34m│\e[0m\e[19;1H\e[34m│\e[0m\e[19;30H\e[34m│\e[0m\e[20;1H\e[34m│\e[0m\e[20;30H\e[34m│\e[0m\e[21;1H\e[34m│\e[0m\e[21;30H\e[34m│\e[0m\e[22;1H\e[34m│\e[0m\e[22;30H\e[34m│\e[0m\e[23;1H\e[34m│\e[0m\e[23;30H\e[34m│\e[0m\e[24;1H\e[34m└────────────────────────────┘\e[0m
+rows: - | -
+
+sidebar 20x10
+\e[2;2H\e[48;5;236m\e[1magenmux dev (2000-\e[22m\e[38;5;245m\e[22m\e[0m\e[K
+\e[2G\e[1;34mdemo\e[0m\e[K
+\e[2G\e[48;5;238m   \e[31m!\e[0m\e[48;5;238m \e[1mpi\e[0m\e[48;5;238m \e[38;5;245m1.1 中文資\e[0m\e[48;5;238m\e[0m\e[K
+\e[2G\e[48;2;38;32;16m \e[1;33m❯\e[0m\e[48;2;38;32;16m \e[33m>\e[0m\e[48;2;38;32;16m \e[1mpi\e[0m\e[48;2;38;32;16m \e[38;5;245m1.2 👩‍💻🧪\e[0m\e[48;2;38;32;16m\e[0m\e[K
+\e[2G\e[48;5;238m   \e[32m.\e[0m\e[48;5;238m \e[1mpi\e[0m\e[48;5;238m \e[38;5;245m1.3 é 문\e[0m\e[48;5;238m  \e[0m\e[K
+\e[2G   \e[32m*\e[0m \e[1mpi\e[0m \e[38;5;245m1.4 日本語\e[0m\e[K
+\e[2G\e[K
+\e[2G\e[34m› 2 selected · yy \e[0m\e[K\e[J\e[1;1H\e[34m┌──────────────────┐\e[0m\e[2;1H\e[34m│\e[0m\e[2;20H\e[34m│\e[0m\e[3;1H\e[34m│\e[0m\e[3;20H\e[34m│\e[0m\e[4;1H\e[34m│\e[0m\e[4;20H\e[34m│\e[0m\e[5;1H\e[34m│\e[0m\e[5;20H\e[34m│\e[0m\e[6;1H\e[34m│\e[0m\e[6;20H\e[34m│\e[0m\e[7;1H\e[34m│\e[0m\e[7;20H\e[34m│\e[0m\e[8;1H\e[34m│\e[0m\e[8;20H\e[34m│\e[0m\e[9;1H\e[34m│\e[0m\e[9;20H\e[34m│\e[0m\e[10;1H\e[34m└──────────────────┘\e[0m
+rows: - | - | - | %1 1 0 | %2 2 1 | %3 3 0 | %4 4 0 | - | -
+
+help 20x10
+\e[2J\e[2;2H\e[48;5;236m\e[1magenmux dev (2000-\e[0m\e[48;5;236m\e[0m
+\e[2G
+\e[2G\e[1mstatus\e[0m
+\e[2G\e[32m.\e[0m  idle
+\e[2G\e[33m>\e[0m  working
+\e[2G\e[31m!\e[0m  blocked, waitin
+\e[2G\e[32m*\e[0m  done, not viewe
+\e[2G
+\e[2G\e[0m\e[J\e[1;1H\e[34m┌──────────────────┐\e[0m\e[2;1H\e[34m│\e[0m\e[2;20H\e[34m│\e[0m\e[3;1H\e[34m│\e[0m\e[3;20H\e[34m│\e[0m\e[4;1H\e[34m│\e[0m\e[4;20H\e[34m│\e[0m\e[5;1H\e[34m│\e[0m\e[5;20H\e[34m│\e[0m\e[6;1H\e[34m│\e[0m\e[6;20H\e[34m│\e[0m\e[7;1H\e[34m│\e[0m\e[7;20H\e[34m│\e[0m\e[8;1H\e[34m│\e[0m\e[8;20H\e[34m│\e[0m\e[9;1H\e[34m│\e[0m\e[9;20H\e[34m│\e[0m\e[10;1H\e[34m└──────────────────┘\e[0m
+rows: - | -
+
+sidebar 10x3
+\e[H\e[48;5;236m\e[1magenmux de\e[22m\e[38;5;245m\e[22m\e[0m\e[K
+\e[34m› 2 select\e[0m\e[K\e[J
+rows: - | -
+
+help 10x3
+\e[2J\e[H\e[48;5;236m\e[1magenmux de\e[0m\e[48;5;236m\e[0m
+
+\e[0m\e[J
+rows: -
