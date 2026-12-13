@@ -1828,6 +1828,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("agenmux-theme-frames-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("target/release")).unwrap();
         std::fs::write(dir.join("target/release/.agenmux-tags"), "v9.9.9\nv0.0.1\n").unwrap();
+        narrow_frames(&dir);
         // The fixture's first half is the agent-only, read-only sidebar.
         let file = crate::app_config::parse(
             "[display]\nshow_all_panes=false\n[tmux_management]\nenabled=false",
@@ -2682,6 +2683,77 @@ mod tests {
             visual_frames(&mut sb, &PathBuf::from(output));
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn narrow_frames(dir: &std::path::Path) {
+        let file = crate::app_config::parse(
+            "[display]\nshow_all_panes=false\nanimate=false\nglyphs='plain'\n[tmux_management]\nenabled=false",
+        )
+        .unwrap();
+        let settings = crate::app_config::resolve(&file, &Default::default()).unwrap();
+        let mut sb = new_sidebar(
+            Box::new(crate::mux::fake::FakeMux::default()),
+            dir.to_path_buf(),
+            dir.join("narrow-cache"),
+            dir.join("narrow-rows"),
+            String::new(),
+            settings,
+        );
+        sb.update = None;
+        sb.plugin_selected = true;
+        for (i, (state, name)) in [
+            ("blocked", "中文資料庫同步服務"),
+            ("working", "👩‍💻🧪テストランナー"),
+            ("idle", "e\u{301} 문"),
+            ("done", "日本語ビルド"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = format!("%{}", i + 1);
+            sb.panes.push(pane(
+                "$1",
+                "demo",
+                "@1",
+                1,
+                "agents",
+                &id,
+                (i + 1) as u32,
+                "pi",
+                Some(i),
+            ));
+            let mut agent = row(&id);
+            agent.loc = format!("demo:1.{}", i + 1);
+            agent.state = state.into();
+            agent.cwd = name.into();
+            sb.rows.push(agent);
+        }
+        sb.rebuild_visible(false);
+        sb.select_index(1);
+        sb.dispatch_key(Key::Mark);
+        sb.select_index(3);
+        sb.dispatch_key(Key::Mark);
+        sb.select_index(2);
+        assert_eq!(sb.marked_ids(), ["%1", "%3"]);
+
+        let mut frames = Vec::new();
+        for (cols, height) in [(30, 24), (20, 10), (10, 3)] {
+            sb.scroll = 0;
+            for (label, overlay) in [("sidebar", None), ("help", Some(Overlay::Help))] {
+                sb.overlay = overlay;
+                let (frame, rows) = sb.render_view((cols, height), true);
+                let frame = frame.replace('\x1b', "\\e").replace(" \n", "\\x20\n");
+                let rows = rows.trim_end().replace('\t', " ").replace('\n', " | ");
+                frames.push(format!("{label} {cols}x{height}\n{frame}\nrows: {rows}\n"));
+            }
+        }
+
+        let frames = frames.join("\n");
+        let fixture = "tests/fixtures/sidebar/narrow.frames";
+        if std::env::var_os("AGENMUX_UPDATE_FIXTURES").is_some() {
+            std::fs::write(fixture, &frames).unwrap();
+        }
+        assert_eq!(frames, std::fs::read_to_string(fixture).unwrap());
     }
 
     fn assert_animation_repaints(sb: &mut Sidebar) {
