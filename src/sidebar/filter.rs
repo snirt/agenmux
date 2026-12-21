@@ -123,14 +123,9 @@ fn with_record_rows(
         }
         if pane.window_id != window {
             window = &pane.window_id;
-            let expanded = panes
-                .iter()
-                .filter(|p| p.window_id == pane.window_id)
-                .count()
-                > 1;
-            if expanded {
-                out.push(VisiblePane::Window(i));
-            }
+            // Every window gets a header, single-pane ones included: the
+            // sidebar must not change shape with the window's pane count.
+            out.push(VisiblePane::Window(i));
         }
         if !hidden(window) {
             out.push(VisiblePane::Inventory(i));

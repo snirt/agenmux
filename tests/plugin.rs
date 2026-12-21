@@ -1614,7 +1614,8 @@ fn quick_launchers_open_selected_panes_safely_and_reload_transactionally() {
                 let mut fields = line.split('\t');
                 let pane = fields.next()?.to_string();
                 let ordinal = fields.next()?.parse::<usize>().ok()?;
-                Some((pane, ordinal, fields.next() == Some("1")))
+                // Selected rows flag 1 and selected headers flag 2.
+                Some((pane, ordinal, matches!(fields.next(), Some("1" | "2"))))
             })
             .collect::<Vec<_>>()
     };
@@ -4422,7 +4423,9 @@ fn split_sidebars_fit_each_visible_pane_height() {
     // Force the short viewport to scroll while the tall one can show the
     // whole tree. A click on the short pane must use its visible row index.
     let mut last = String::new();
-    for index in 0..26 {
+    // Every window takes two rows (its header and its pane), so 20 extra
+    // windows overflow the 24-row viewport while still fitting the 49-row one.
+    for index in 0..20 {
         last = tmux.text(&[
             "new-window",
             "-d",
@@ -4454,7 +4457,12 @@ fn split_sidebars_fit_each_visible_pane_height() {
     });
     let y = selected_row(&short).unwrap();
     assert_ne!(Some(y), selected_row(&tall));
-    assert!(capture(&short).lines().nth(y).unwrap().contains("extra-25"));
+    // The selected pane row sits under its window header, which carries the
+    // window name; the pane row itself shows the pane's command.
+    let frame = capture(&short);
+    let lines: Vec<_> = frame.lines().collect();
+    assert!(lines[y - 1].contains("extra-19"), "{frame}");
+    assert!(lines[y].contains("T480"), "{frame}");
     let short_client = client("short").unwrap();
     assert_success(
         tmux.bin(&["click", &short, &y.to_string(), &short_client]),

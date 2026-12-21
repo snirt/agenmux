@@ -900,12 +900,6 @@ impl Sidebar {
         usize,
         usize,
     ) {
-        let mut counts = std::collections::HashMap::new();
-        for pane in &self.panes {
-            *counts
-                .entry((pane.session_id.as_str(), pane.window_id.as_str()))
-                .or_insert(0usize) += 1;
-        }
         let window_icon = self.palette.done_fg.fg("");
         let plain = self.settings.settings.glyphs == crate::app_config::Glyphs::Plain;
         let window_glyph = if plain { "▢" } else { "\u{eb7f}" };
@@ -1035,7 +1029,6 @@ impl Sidebar {
                 }
                 continue;
             }
-            let expanded = counts[&(pane.session_id.as_str(), pane.window_id.as_str())] > 1;
             if selected {
                 sel_top = lines.len();
             }
@@ -1047,9 +1040,9 @@ impl Sidebar {
                 header_mark(selected)
             };
             // Headers reserve cursor-mark columns: sessions at 0, windows at 2,
-            // panes under a split window at 4.
+            // panes under a window header at 4.
             let base = "  ";
-            let prefix = if expanded { "  " } else { "" };
+            let prefix = "  ";
             // The editable field sits where the record's name is shown.
             let edit = renaming.filter(|_| selected);
             // Everything on the row before the editable name, so the edit field
@@ -1063,19 +1056,15 @@ impl Sidebar {
                     _ if plain => "▢",
                     "nvim" => "\u{f36f}",    // nf-linux-neovim
                     "lazygit" => "\u{e702}", // nf-dev-git
-                    _ if expanded => "▢",
-                    _ => window_glyph,
+                    _ => "▢",
                 };
                 format!("{base}{mark}{prefix}{window_icon}{glyph}{E}[0m ")
             };
             // Agent rows show the working directory for session context, like
-            // the agent-only view; a collapsed single-pane window shows its
-            // window name (renamed by `r`); an expanded pane shows its title
-            // when set, else the command.
+            // the agent-only view; a pane row shows its title when set, else
+            // the command. The window name lives on the header row above it.
             let name = if let Some(row) = agent {
                 &row.cwd
-            } else if !expanded {
-                &pane.window_name
             } else if !pane.pane_title.is_empty() {
                 &pane.pane_title
             } else {
@@ -1106,7 +1095,7 @@ impl Sidebar {
                     .flatten(),
             ));
             if let Some(row) = agent.filter(|row| !row.title.is_empty()) {
-                let title_prefix = if expanded { "        " } else { "      " };
+                let title_prefix = "        ";
                 let title: String = row
                     .title
                     .chars()
@@ -2094,10 +2083,17 @@ mod tests {
         sb.overlay = None;
         sb.update = None;
         sb.plugin_selected = true;
-        sb.sel = 5;
         sb.active = "%22".into();
         sb.active_session = "$1".into();
         sb.rebuild_visible(false);
+        // Select the agent's pane row wherever it lands: every window header is
+        // visible, so row ordinals depend on the tree, not on a fixed count.
+        let agent_row = sb
+            .visible
+            .iter()
+            .position(|row| matches!(row, VisiblePane::Inventory(i) if sb.panes[*i].pane == "%22"))
+            .unwrap();
+        sb.sel = agent_row + 1;
         sb.render(true);
         let selected_agent = sb
             .last_frame
@@ -2113,7 +2109,7 @@ mod tests {
         let collapsed_pane = sb
             .last_frame
             .lines()
-            .find(|line| line.contains("editor"))
+            .find(|line| line.contains("nvim"))
             .unwrap();
         let parent_window = sb
             .last_frame
@@ -2125,29 +2121,42 @@ mod tests {
             .lines()
             .find(|line| line.contains("npm"))
             .unwrap();
+        // Single-pane windows carry a header too, so their only pane is drawn
+        // as a nested pane row like any other.
+        let single_window_header = sb
+            .last_frame
+            .lines()
+            .find(|line| line.contains("▼ editor"))
+            .unwrap();
         let single_window_marker = format!("{}\u{f36f}", sb.palette.done_fg.fg(""));
         let parent_window_marker = format!("{}▼", sb.palette.accent_fg.fg("1"));
         let pane_marker = format!("{}▢", sb.palette.done_fg.fg(""));
         assert!(
             collapsed_pane.contains(&single_window_marker)
                 && parent_window.contains(&parent_window_marker)
+                && single_window_header.contains(&parent_window_marker)
                 && expanded_pane.contains(&pane_marker),
-            "container windows use session color; leaf windows and panes use done color"
+            "window headers use session color; leaf windows and panes use done color"
+        );
+        assert_eq!(
+            ansi.replace_all(single_window_header, ""),
+            "    ▼ editor",
+            "a single-pane window still gets a header row"
         );
         assert_eq!(
             ansi.replace_all(collapsed_pane, ""),
-            "    \u{f36f} editor",
+            "      \u{f36f} nvim",
             "an nvim pane swaps its window glyph for the Neovim icon"
         );
         let shell_pane = sb
             .last_frame
             .lines()
-            .find(|line| line.contains("shell"))
-            .unwrap();
+            .find(|line| ansi.replace_all(line, "").contains("▢ zsh"))
+            .expect("a single-pane shell window shows its pane under a header");
         assert_eq!(
             ansi.replace_all(shell_pane, "").trim_end(),
-            "    \u{eb7f} shell",
-            "other collapsed ordinary windows keep the window glyph"
+            "      ▢ zsh",
+            "other ordinary panes use the nested pane marker"
         );
         assert_eq!(
             ansi.replace_all(expanded_pane, ""),
@@ -2207,12 +2216,17 @@ mod tests {
                 .starts_with("        ↳ Implement sidebar tree"),
             "inventory description is indented beneath its pane"
         );
-        sb.select_index(2);
+        let editor_row = sb
+            .visible
+            .iter()
+            .position(|row| matches!(row, VisiblePane::Inventory(i) if sb.panes[*i].pane == "%11"))
+            .unwrap();
+        sb.select_index(editor_row + 1);
         sb.render(true);
         let selected_pane = sb
             .last_frame
             .lines()
-            .find(|line| line.contains("editor"))
+            .find(|line| line.contains("nvim"))
             .unwrap();
         assert!(
             selected_pane
@@ -2229,7 +2243,7 @@ mod tests {
         let selected_agent_rows = std::fs::read_to_string(&sb.rows_file)
             .unwrap()
             .lines()
-            .filter(|line| *line == "%22\t5\t0")
+            .filter(|line| *line == format!("%22\t{}\t0", agent_row + 1))
             .count();
         assert_eq!(
             selected_agent_rows, 2,
@@ -2290,7 +2304,8 @@ mod tests {
         sb.rebuild_visible(false);
 
         // A pane in a split window shows its title when set, so a rename is
-        // visible; the single-pane window keeps its window name.
+        // visible; the single-pane window shows its command under a header that
+        // keeps the window name.
         sb.panes[1].pane_title = "renamed-pane".into();
         sb.rebuild_visible(false);
         sb.render(true);
@@ -2310,11 +2325,11 @@ mod tests {
         let lazygit_pane = sb
             .last_frame
             .lines()
-            .find(|line| line.contains("shell"))
+            .find(|line| line.contains("\u{e702}"))
             .unwrap();
         assert_eq!(
             ansi.replace_all(lazygit_pane, "").trim_end(),
-            "    \u{e702} shell",
+            "      \u{e702} lazygit",
             "a lazygit pane swaps its window glyph for the git icon"
         );
         sb.panes[3].command = "zsh".into();
@@ -2459,7 +2474,7 @@ mod tests {
         sb.adopted_show_all_panes = true;
         sb.rebuild_visible(false);
 
-        sb.select_index(3);
+        sb.select_index(4);
         sb.render(true);
         frames.push_str(&format!(
             "all-panes hierarchy\n{}\nrows={}\n",
@@ -2482,28 +2497,32 @@ mod tests {
                 sb.render(true);
                 ansi.replace_all(&sb.last_frame, "").to_string()
             };
-            assert_eq!(sb.visible.len(), 7, "headers are selectable rows");
+            assert_eq!(
+                sb.visible.len(),
+                9,
+                "every window header is a selectable row"
+            );
             assert!(std::fs::read_to_string(&sb.rows_file)
                 .unwrap()
-                .contains("%21\t3\t2"));
+                .contains("%21\t4\t2"));
             sb.select_index(1);
             let open = sb.visible.len();
-            sb.dispatch_key(Key::Select(3));
-            sb.dispatch_key(Key::Select(3));
+            sb.dispatch_key(Key::Select(4));
+            sb.dispatch_key(Key::Select(4));
             assert_eq!(
                 (sb.sel, sb.visible.len()),
-                (3, open),
+                (4, open),
                 "clicks only select a header"
             );
-            sb.dispatch_key(Key::Open(3));
+            sb.dispatch_key(Key::Open(4));
             assert!(sb.visible.len() < open, "a double click folds the header");
-            sb.dispatch_key(Key::Open(3));
-            assert_eq!((sb.sel, sb.visible.len()), (3, open), "and opens it again");
+            sb.dispatch_key(Key::Open(4));
+            assert_eq!((sb.sel, sb.visible.len()), (4, open), "and opens it again");
             sb.select_index(5);
             sb.dispatch_key(Key::Left);
-            assert_eq!(sb.sel, 3, "h on a pane steps out to its window header");
+            assert_eq!(sb.sel, 4, "h on a pane steps out to its window header");
             sb.dispatch_key(Key::Left);
-            assert_eq!(sb.visible.len(), 5, "h on an open header collapses it");
+            assert_eq!(sb.visible.len(), 7, "h on an open header collapses it");
             assert!(
                 sb.animating(),
                 "a working agent under a collapsed header keeps ticks running"
@@ -2534,27 +2553,27 @@ mod tests {
                 "the tint adds no glyph to the header"
             );
             sb.dispatch_key(Key::Right);
-            assert_eq!(sb.visible.len(), 7);
+            assert_eq!(sb.visible.len(), 9);
             assert!(plain(&mut sb).contains("▼ server"));
             sb.dispatch_key(Key::Left);
             sb.dispatch_key(Key::Jump);
-            assert_eq!(sb.visible.len(), 7, "Enter/l on a header unfolds it");
+            assert_eq!(sb.visible.len(), 9, "Enter/l on a header unfolds it");
             sb.dispatch_key(Key::Jump);
             assert_eq!(
                 (sb.visible.len(), sb.sel),
-                (7, 3),
+                (9, 4),
                 "Enter/l on an open header stays put instead of jumping"
             );
             sb.select_index(5);
             sb.dispatch_key(Key::ToggleBranch);
             assert_eq!(
                 (sb.visible.len(), sb.sel),
-                (5, 3),
+                (7, 4),
                 "Space on a pane folds its branch and keeps the cursor on it"
             );
             sb.select_index(1);
             sb.dispatch_key(Key::ToggleBranch);
-            assert_eq!(sb.visible.len(), 3, "a collapsed session hides its windows");
+            assert_eq!(sb.visible.len(), 4, "a collapsed session hides its windows");
             assert!(plain(&mut sb).contains("▶ work"));
             sb.search.query = "npm".into();
             sb.rebuild_visible(false);
@@ -2564,15 +2583,15 @@ mod tests {
             );
             sb.search.query.clear();
             sb.rebuild_visible(false);
-            assert_eq!(sb.visible.len(), 3, "search leaves collapse state intact");
+            assert_eq!(sb.visible.len(), 4, "search leaves collapse state intact");
             sb.dispatch_key(Key::ExpandAll);
-            assert_eq!(sb.visible.len(), 7);
+            assert_eq!(sb.visible.len(), 9);
             sb.dispatch_key(Key::CollapseAll);
             assert_eq!(sb.visible.len(), 2);
             sb.dispatch_key(Key::ExpandAll);
             sb.settings.settings.tmux_management_enabled = management;
             sb.rebuild_visible(false);
-            sb.select_index(3);
+            sb.select_index(4);
         }
 
         for (label, query, attention_filter) in [
@@ -2629,18 +2648,18 @@ mod tests {
         sb.active_session = "$2".into();
         assert_eq!(
             sb.cursor_row(),
-            Some(7),
+            Some(10),
             "active linked pane prefers active session"
         );
-        sb.select_index(8);
+        sb.select_index(11);
         assert_eq!(sb.sel_occurrence.as_ref().unwrap().session_id, "$2");
         sb.panes.retain(|pane| pane.window_id != "@4");
         sb.rebuild_visible(false);
-        assert_eq!(sb.sel, 5, "selection falls back to the physical pane");
+        assert_eq!(sb.sel, 6, "selection falls back to the physical pane");
         assert_eq!(sb.sel_occurrence.as_ref().unwrap().session_id, "$1");
         sb.panes.retain(|pane| pane.pane != "%22");
         sb.rebuild_visible(false);
-        assert_eq!(sb.sel, 5, "selection keeps the nearest valid ordinal");
+        assert_eq!(sb.sel, 6, "selection keeps the nearest valid ordinal");
         assert_eq!(sb.sel_pane, "%31");
 
         sb.plugin_selected = true;
@@ -2840,26 +2859,26 @@ mod tests {
             pane("$2", "personal", "@3", 3, "shell", "%31", 1, "zsh", None),
         ];
         sb.rebuild_visible(false);
-        // $1, %11, @2, %21, %22, $2, %31
-        assert_eq!(sb.visible.len(), 7);
+        // $1, @1 editor, %11, @2 server, %21, %22, $2, @3 shell, %31
+        assert_eq!(sb.visible.len(), 9);
         let at = |sb: &mut Sidebar, row: usize, key: Key| {
             sb.select_index(row);
             sb.dispatch_key(key);
         };
-        at(sb, 2, Key::Mark);
-        at(sb, 4, Key::Mark);
+        at(sb, 3, Key::Mark);
+        at(sb, 5, Key::Mark);
         assert_eq!(
             sb.marked_ids(),
             ["%11", "%21"],
             "v builds a gapped selection"
         );
-        at(sb, 2, Key::Mark);
+        at(sb, 3, Key::Mark);
         assert_eq!(sb.marked_ids(), ["%21"], "v again drops only that record");
         sb.dispatch_key(Key::AllStates);
         assert!(sb.marked_ids().is_empty(), "esc clears the selection");
 
-        at(sb, 7, Key::Mark);
-        at(sb, 3, Key::MarkRange);
+        at(sb, 9, Key::Mark);
+        at(sb, 4, Key::MarkRange);
         assert_eq!(
             sb.marked_ids(),
             ["@2", "%31"],
@@ -2904,7 +2923,7 @@ mod tests {
         };
         let tint = sb.palette.selected_bg.bg();
         assert!(
-            line(sb, "editor").starts_with(&tint),
+            line(sb, "nvim").starts_with(&tint),
             "selected pane is tinted"
         );
         assert!(

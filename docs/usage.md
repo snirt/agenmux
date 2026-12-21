@@ -62,9 +62,8 @@ enabled = false
 | Row | Looks like |
 | --- | --- |
 | Session | Header, collapsible |
-| Split window | Accent-colored `▼ name` header with its panes nested below |
-| Single-pane window | One muted row with the window name (an agent's own row if it runs one) |
-| Pane in a split window | `▢ command`, or its pane title when set |
+| Window | Accent-colored `▼ name` header with its panes nested below, single-pane windows included |
+| Pane | `▢ command`, or its pane title when set |
 | Agent | Status glyph, agent icon and name, then the pane command |
 | Agent subject | Next line, prefixed with `↳` |
 
@@ -267,8 +266,8 @@ Select several sessions, windows, or panes, vim style. Selected rows get the
 
 `yy` copies the selected record as `tmux session $3`, `tmux window @7`, or
 `tmux pane %12`, ready to paste into an agent prompt. tmux IDs stay unique when
-names repeat, and any tmux command accepts them with `-t`. Agent rows and
-single-pane window rows copy their pane. With a
+names repeat, and any tmux command accepts them with `-t`. Agent rows copy their
+pane and window header rows copy the window. With a
 [multi-selection](#multi-selection), `yy` copies every selected record, one per
 line.
 
