@@ -33,9 +33,9 @@
 └─ ○ step 9
 
 ╭ Recap · Alt+R minimize ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ The session goal was to run timed shell waits and create nine pending todos named step 1 through step 9.                                                     │
-│ Both requests received “done,” but no tool activity confirms the waits or todo creation.                                                                     │
-│ Next, verify the todo list and execute any outstanding actions using the appropriate tools.                                                                  │
+│ Sample task.                                                                                                                                                 │
+│ Sample task.                                                                                                                                                 │
+│ Sample task.                                                                                                                                                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 

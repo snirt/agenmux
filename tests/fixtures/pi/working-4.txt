@@ -22,9 +22,9 @@
  ⠋ Working
 
 ╭ Recap · Alt+R minimize ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ The goal was to run sleep 20 and then reply only “done.”                                                                                                     │
-│ The assistant replied “done,” but command execution is not verified.                                                                                         │
-│ The next step is to confirm execution or run the command if still needed.                                                                                    │
+│ Sample task.                                                                                                                                                 │
+│ Sample task.                                                                                                                                                 │
+│ Sample task.                                                                                                                                                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ● Todos (0/9)
 ├─ ○ step 1

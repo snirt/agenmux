@@ -609,7 +609,7 @@ mod tests {
         let confs = crate::conf::load_all(root);
         let fixture = |ext| {
             std::fs::read_to_string(
-                root.join("tests/fixtures/claude-working")
+                root.join("tests/fixtures/claude/working")
                     .with_extension(ext),
             )
             .unwrap()
@@ -651,7 +651,7 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let confs = crate::conf::load_all(root);
         let screen = |name: &str| {
-            std::fs::read_to_string(root.join(format!("tests/fixtures/{name}.txt"))).unwrap()
+            std::fs::read_to_string(root.join(format!("tests/fixtures/pi/{name}.txt"))).unwrap()
         };
         // no fixture: a capture would fail the scan
         let state = |fixture: Option<&str>, reported: Option<&'static str>| {
@@ -679,13 +679,13 @@ mod tests {
             .unwrap_or_else(|error| panic!("{error}"));
             snapshot.agents[0].state.clone()
         };
-        assert_eq!(state(Some("pi-working"), None), "working");
-        assert_eq!(state(Some("pi-blocked"), None), "blocked");
+        assert_eq!(state(Some("working"), None), "working");
+        assert_eq!(state(Some("blocked"), None), "blocked");
         assert_eq!(state(None, Some("idle")), "idle");
         assert_eq!(state(None, Some("blocked")), "blocked");
         // a reported working still reads the screen
-        assert_eq!(state(Some("pi-idle"), Some("working")), "working");
-        assert_eq!(state(Some("pi-blocked"), Some("working")), "blocked");
+        assert_eq!(state(Some("idle"), Some("working")), "working");
+        assert_eq!(state(Some("blocked"), Some("working")), "blocked");
     }
 
     /// Idle panes %1..=%n of a `slow` agent whose SUBJECT_CMD is `cmd`.

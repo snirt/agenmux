@@ -1,3 +1,7 @@
+ █▀ █ escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more
+ Press ctrl+o to show full startup help and loaded resources.
+
+ Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.
 
 
 [Context]
@@ -25,21 +29,17 @@
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 
- Run the shell command: sleep 15 . Then reply with only the word done.
+ Example task
 
 
 
  $ sleep 15 (timeout 30s)
 
- (no output)
-
- Took 15.0s
+ Elapsed 4.0s
 
 
- done
-
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+── ⠋ Working ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ~/work/project
-↑6.1k ↓29 R5.8k CH97.0% $0.013 (sub) 2.2%/272k (auto)                                                                              (openai) gpt-6.1-sol • medium
+↑5.9k ↓24 $0.012 (sub) 2.2%/272k (auto)                                                                                            (openai) gpt-6.1-sol • medium
