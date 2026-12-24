@@ -342,7 +342,7 @@ git commit -m "fix: multiplex clickable notifications in one broker"
 
 **Files:**
 
-- Modify: `docs/plans/2026-08-06-native-notifications-design.md`
+- Modify: `docs/plans/archive/2026-08-06-ax-003-native-notifications-design.md`
 
 **Interfaces:**
 
@@ -404,6 +404,6 @@ Expected: PASS.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add docs/plans/2026-08-06-native-notifications-design.md
+git add docs/plans/archive/2026-08-06-ax-003-native-notifications-design.md
 git commit -m "docs: describe shared notification broker lifecycle"
 ```

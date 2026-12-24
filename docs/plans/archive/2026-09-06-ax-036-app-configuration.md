@@ -5,10 +5,10 @@ read the amendments before trusting any specific field or command here.
 
 **Amended by:**
 
-- [Launcher configuration boundary](2026-09-06-launcher-configuration-boundary.md).
+- [Launcher configuration boundary](2026-09-06-ax-036-launcher-configuration-boundary.md).
   `[keys.prefix]` is rejected as an unknown field: tmux configuration owns the
   opening keys, so the section shown below never shipped.
-- [`agenmux config` output](2026-09-08-config-command-output.md). Reporting is a
+- [`agenmux config` output](2026-09-08-ax-036-config-command-output.md). Reporting is a
   table of setting, value and source rather than the `field: source` lines this
   plan implies.
 - `behavior.wheel_jump_ms` was dropped. Master replaced the delayed wheel jump

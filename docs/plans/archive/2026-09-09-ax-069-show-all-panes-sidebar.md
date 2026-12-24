@@ -2,7 +2,7 @@
 
 **Ticket:** #69 — Show all tmux panes in optional sidebar tree
 **State:** OPEN
-**Plan path after acceptance:** `docs/plans/2026-09-09-show-all-panes-sidebar.md`
+**Plan path after acceptance:** `docs/plans/archive/2026-09-09-ax-069-show-all-panes-sidebar.md`
 
 **Goal:** Add optional `display.show_all_panes = true` sidebar hierarchy while preserving default agent-only behavior and every agent-only runtime contract.
 
@@ -134,7 +134,7 @@ enum VisiblePane {
 
 ## Task 0: Record accepted plan
 
-**File:** Create `docs/plans/2026-09-09-show-all-panes-sidebar.md`
+**File:** Create `docs/plans/archive/2026-09-09-ax-069-show-all-panes-sidebar.md`
 
 - [ ] Wait for explicit plan acceptance.
 - [ ] Save this accepted plan verbatim under project-required path.
@@ -142,7 +142,7 @@ enum VisiblePane {
 - [ ] Commit:
 
 ```bash
-git add docs/plans/2026-09-09-show-all-panes-sidebar.md
+git add docs/plans/archive/2026-09-09-ax-069-show-all-panes-sidebar.md
 git commit -m "docs: plan all-pane sidebar tree"
 ```
 
