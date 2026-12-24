@@ -17,6 +17,9 @@ pub struct FakeMux {
     /// What `key_client` answers.
     pub key_client: Option<String>,
     pub options: BTreeMap<String, String>,
+    pub fail_next_install: bool,
+    pub fail_publish: bool,
+    pub key_installs: Vec<AppConfig>,
     pub changes: Changes,
     /// Actions taken, shared so a test can read them after handing the fake off.
     pub log: Rc<RefCell<Vec<String>>>,
@@ -218,9 +221,17 @@ impl Multiplexer for FakeMux {
     fn reload_token(&mut self) -> Option<String> {
         None
     }
+    fn install_keys(&mut self, _plugin_dir: &Path, config: &AppConfig) -> bool {
+        self.key_installs.push(config.clone());
+        !std::mem::take(&mut self.fail_next_install)
+    }
     fn publish_reload(&mut self, _token: &str) -> Result<(), Error> {
         self.act("publish reload".into());
-        Ok(())
+        if self.fail_publish {
+            Err(Error::Exited)
+        } else {
+            Ok(())
+        }
     }
 
     fn sidebar_panes(&mut self) -> Result<Vec<SidebarPane>, Error> {

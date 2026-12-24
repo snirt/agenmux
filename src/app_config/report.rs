@@ -16,15 +16,54 @@ fn columns(names: &[&str], per_row: usize, indent: &str) -> String {
         .join("\n")
 }
 
-/// Every configurable field, printed from one place so `--help` cannot drift
-/// from the file the loader accepts.
-pub fn help() -> i32 {
+fn field_help<T>(field: &settings::Field<T>, defaults: &T) -> String {
+    let name = field.name.rsplit('.').next().unwrap();
+    let mut description = match field.kind {
+        ValueKind::Bool => "true | false".to_owned(),
+        ValueKind::Choice(options) => options.join(" | "),
+        ValueKind::Cells => format!("1..={MAX_CELLS} cells"),
+        ValueKind::AutoHeight => {
+            format!("\"{}\" or 1..={MAX_CELLS} cells", AutoHeight::Auto.as_str())
+        }
+        ValueKind::History => format!("0..={MAX_UNDO_HISTORY} closed branches kept"),
+        ValueKind::Timeout => "positive integer milliseconds".into(),
+        ValueKind::Glob => "glob filtering the prefix+w picker".into(),
+        ValueKind::LauncherText(label) => label.into(),
+        ValueKind::Arguments => "array of strings".into(),
+        ValueKind::Color | ValueKind::Binding => unreachable!("dynamic rows have section help"),
+    };
+    if !field.hint.is_empty() {
+        description.push_str(": ");
+        description.push_str(field.hint);
+    }
+    let default = match field.kind {
+        ValueKind::LauncherText(_) => "required".into(),
+        ValueKind::Glob => "unset".into(),
+        _ => (field.read)(defaults),
+    };
+    format!("  {name:<21}{description:<35}({default})")
+}
+
+fn reference() -> String {
+    let defaults = resolve(&FileConfig::default(), &BTreeMap::new()).expect("valid defaults");
+    let section = |prefix: &str| {
+        settings::FIELDS
+            .iter()
+            .filter(|field| field.name.starts_with(prefix))
+            .map(|field| field_help(field, &defaults))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let launcher = QuickLauncher::custom("<id>", &QuickLauncherConfig::default());
+    let launcher_fields = settings::LAUNCHER_FIELDS
+        .iter()
+        .map(|field| field_help(field, &launcher))
+        .collect::<Vec<_>>()
+        .join("\n");
     // One `action  default chords` row per binding, so the defaults are visible
     // without opening the example file.
-    let bindings = |mode| {
-        resolved_keys(mode, None)
-            .unwrap_or_default()
-            .into_iter()
+    let bindings = |map: &Keymap| {
+        map.iter()
             .map(|(action, chords)| {
                 let action = format!("{action:?}").to_lowercase();
                 let chords: Vec<String> = chords.iter().map(|chord| chord.tmux_name()).collect();
@@ -33,7 +72,7 @@ pub fn help() -> i32 {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    println!(
+    format!(
         r##"Usage: agenmux config [check [--effective [--all]] | reload]
 
   agenmux config                     Show this reference
@@ -49,36 +88,16 @@ Every key is optional; a missing key keeps its default (shown in parentheses).
 A @agenmux-* tmux option, when set, overrides the file.
 
 [display]
-  mode                 split | popup                      (split)
-  show_all_panes       true | false                       (true)
-  show_frame           true | false                       (true)
-  sidebar_width        1..=10000 cells                    (30)
-  sidebar_position     left | right                       (left)
-  popup_width          1..=10000 cells                    (40)
-  popup_height         "auto" or 1..=10000 cells          (auto)
-  agent_label          icon-text | icon | text            (icon-text)
-  animate              true | false: all sidebar motion   (true)
-  animate_text         true | false: row shine and pulse  (true)
-  glyphs               rich | plain: no braille/Nerd Font (rich)
+{}
 
 [behavior]
-  notifications        true | false                       (true)
-  auto_update          true | false                       (true)
-  hide_windows         glob filtering the prefix+w picker (unset)
+{}
 
 [tmux_management]
-  enabled              true | false                       (true)
-  confirm_delete       true | false                       (true)
-  resume_agents        true | false                       (false)
-  undo_history         0..=100 closed branches kept       (20)
+{}
 
 [quick_launchers.<id>]
-  sequence             1-2 ASCII letters or digits        (required)
-  label                help text                          (required)
-  command              executable name or path            (required)
-  args                 array of strings                   ([])
-  working_directory    selected | tmux                    (selected)
-  enabled              true | false                       (true)
+{launcher_fields}
 
   - Built in: nvim (oe) and lazygit (og). Reusing their ID changes only the
     fields you set; a new ID needs sequence, label and command.
@@ -86,14 +105,14 @@ A @agenmux-* tmux option, when set, overrides the file.
   - Launchers need [tmux_management] enabled; clashing sequences are rejected.
 
 [theme]
-  base                 dark | light | terminal            (dark)
+{}
 
 [theme.colors]
   Each role takes "default", 0..=255, or "#RRGGBB"; unset roles follow base.
 {}
 
 [keys]
-  sequence_timeout_ms  positive integer milliseconds      (1000)
+{}
 
 [keys.normal]
 {}
@@ -108,185 +127,26 @@ A @agenmux-* tmux option, when set, overrides the file.
     internally; C-h and C-j are the same as BSpace and Enter.
   - Search mode cannot bind printable characters; they type the query.
   - gg and G jump to the first and last agent; binding g or G replaces them."##,
-        columns(&Palette::default().roles().map(|(name, _)| name), 3, "  "),
-        bindings(KeyMode::Normal),
-        bindings(KeyMode::Search),
-    );
+        section("display."),
+        section("behavior."),
+        section("tmux_management."),
+        section("theme."),
+        columns(
+            &Palette::resolve(&defaults.theme)
+                .roles()
+                .map(|(name, _)| name),
+            3,
+            "  "
+        ),
+        field_help(&settings::TIMEOUT, &defaults),
+        bindings(&defaults.normal),
+        bindings(&defaults.search),
+    )
+}
+
+pub fn help() -> i32 {
+    println!("{}", reference());
     0
-}
-
-/// One resolved setting as `check --effective` reports it.
-pub struct Row {
-    pub name: String,
-    pub value: String,
-    pub source: String,
-}
-
-/// Every setting with its resolved value and the layer that decided it, in the
-/// order `--help` documents rather than alphabetically, so the report reads
-/// like the file it describes.
-pub fn rows(config: &AppConfig) -> Vec<Row> {
-    let chords = |list: &Vec<KeyChord>| {
-        if list.is_empty() {
-            "(unbound)".to_string()
-        } else {
-            list.iter()
-                .map(|chord| chord.tmux_name())
-                .collect::<Vec<_>>()
-                .join(", ")
-        }
-    };
-    let mut out: Vec<(String, String)> = vec![
-        (
-            "display.mode".into(),
-            match config.mode {
-                DisplayMode::Split => "split".into(),
-                DisplayMode::Popup => "popup".to_string(),
-            },
-        ),
-        (
-            "display.show_all_panes".into(),
-            config.show_all_panes.to_string(),
-        ),
-        ("display.show_frame".into(), config.show_frame.to_string()),
-        (
-            "display.sidebar_width".into(),
-            config.sidebar_width.to_string(),
-        ),
-        (
-            "display.sidebar_position".into(),
-            match config.sidebar_position {
-                SidebarPosition::Left => "left",
-                SidebarPosition::Right => "right",
-            }
-            .into(),
-        ),
-        ("display.popup_width".into(), config.popup_width.to_string()),
-        (
-            "display.popup_height".into(),
-            match config.popup_height {
-                PopupHeight::Auto(_) => "auto".into(),
-                PopupHeight::Cells(n) => n.to_string(),
-            },
-        ),
-        (
-            "display.agent_label".into(),
-            match config.agent_label {
-                AgentLabel::IconText => "icon-text",
-                AgentLabel::Icon => "icon",
-                AgentLabel::Text => "text",
-            }
-            .into(),
-        ),
-        ("display.animate".into(), config.animate.to_string()),
-        (
-            "display.animate_text".into(),
-            config.animate_text.to_string(),
-        ),
-        (
-            "display.glyphs".into(),
-            match config.glyphs {
-                Glyphs::Rich => "rich",
-                Glyphs::Plain => "plain",
-            }
-            .into(),
-        ),
-        (
-            "behavior.notifications".into(),
-            config.notifications.to_string(),
-        ),
-        (
-            "behavior.auto_update".into(),
-            config.auto_update.to_string(),
-        ),
-        (
-            "behavior.hide_windows".into(),
-            // Validated, but still user text: escape before it reaches a terminal.
-            config
-                .hide_windows
-                .as_deref()
-                .map_or("(unset)".to_string(), escaped),
-        ),
-        (
-            "tmux_management.enabled".into(),
-            config.tmux_management_enabled.to_string(),
-        ),
-        (
-            "tmux_management.confirm_delete".into(),
-            config.tmux_management_confirm_delete.to_string(),
-        ),
-        (
-            "tmux_management.resume_agents".into(),
-            config.tmux_management_resume_agents.to_string(),
-        ),
-        (
-            "tmux_management.undo_history".into(),
-            config.tmux_management_undo_history.to_string(),
-        ),
-        (
-            "theme.base".into(),
-            match config.theme.base.unwrap_or(ThemeBase::Dark) {
-                ThemeBase::Dark => "dark".into(),
-                ThemeBase::Light => "light".into(),
-                ThemeBase::Terminal => "terminal".to_string(),
-            },
-        ),
-    ];
-    for (role, ink) in Palette::resolve(&config.theme).roles() {
-        out.push((format!("theme.colors.{role}"), ink.describe()));
-    }
-    out.push((
-        "keys.sequence_timeout_ms".into(),
-        config.sequence_timeout_ms.to_string(),
-    ));
-    for (action, list) in &config.normal {
-        out.push((
-            format!("keys.normal.{action:?}").to_lowercase(),
-            chords(list),
-        ));
-    }
-    for (action, list) in &config.search {
-        out.push((
-            format!("keys.search.{action:?}").to_lowercase(),
-            chords(list),
-        ));
-    }
-    for launcher in &config.quick_launchers {
-        let prefix = format!("quick_launchers.{}", launcher.id);
-        let mut args = toml_edit::Array::new();
-        for arg in &launcher.args {
-            args.push(arg.as_str());
-        }
-        out.extend([
-            (format!("{prefix}.sequence"), launcher.sequence.clone()),
-            (format!("{prefix}.label"), launcher.label.clone()),
-            (format!("{prefix}.command"), launcher.command.clone()),
-            (format!("{prefix}.args"), args.to_string()),
-            (
-                format!("{prefix}.working_directory"),
-                match launcher.working_directory {
-                    LauncherWorkingDirectory::Selected => "selected",
-                    LauncherWorkingDirectory::Tmux => "tmux",
-                }
-                .into(),
-            ),
-            (format!("{prefix}.enabled"), launcher.enabled.to_string()),
-        ]);
-    }
-    out.into_iter()
-        .map(|(name, value)| {
-            let source = config
-                .sources
-                .get(name.as_str())
-                .cloned()
-                .unwrap_or_else(|| "default".into());
-            Row {
-                name,
-                value,
-                source,
-            }
-        })
-        .collect()
 }
 
 /// Settings the user actually decided: everything a bare default did not.
@@ -296,7 +156,7 @@ pub(super) fn customized(rows: &[Row]) -> usize {
         .count()
 }
 
-fn print_table(rows: &[Row]) {
+fn print_table(rows: &[&Row]) {
     let name = rows.iter().map(|r| r.name.len()).max().unwrap_or(0).max(7);
     let value = rows.iter().map(|r| r.value.len()).max().unwrap_or(0).max(5);
     println!("{:name$}  {:value$}  source", "setting", "value");
@@ -324,16 +184,8 @@ pub fn effective_check(all: bool) -> i32 {
                 println!("every setting is at its default; --all lists them.");
                 return 0;
             }
-            let owned: Vec<Row> = shown
-                .into_iter()
-                .map(|row| Row {
-                    name: row.name.clone(),
-                    value: row.value.clone(),
-                    source: row.source.clone(),
-                })
-                .collect();
-            print_table(&owned);
-            let rest = all_rows.len() - owned.len();
+            print_table(&shown);
+            let rest = all_rows.len() - shown.len();
             if !all && rest > 0 {
                 println!("\n{rest} settings are at their defaults; --all lists every one.");
             }
@@ -378,4 +230,49 @@ pub fn check() -> i32 {
         ),
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_reference_agrees_with_effective_defaults_and_editor_values() {
+        let config = resolve(&FileConfig::default(), &BTreeMap::new()).unwrap();
+        let rows = rows(&config);
+        let help = reference();
+        for (name, kind, description, default) in [
+            ("animate_text", ValueKind::Bool, "true | false", "true"),
+            (
+                "glyphs",
+                ValueKind::Choice(&["rich", "plain"]),
+                "rich | plain",
+                "rich",
+            ),
+            ("sidebar_width", ValueKind::Cells, "1..=10000 cells", "30"),
+        ] {
+            let key = format!("display.{name}");
+            let row = rows.iter().find(|row| row.name == key).unwrap();
+            assert_eq!(row.kind, kind);
+            assert_eq!(row.value, default);
+            assert_eq!(row.source, "default");
+            let line = help
+                .lines()
+                .find(|line| line.split_whitespace().next() == Some(name))
+                .unwrap();
+            assert!(
+                line.contains(description) && line.ends_with(&format!("({default})")),
+                "{line}"
+            );
+            let value = row.kind.toml(&row.initial(&config)).unwrap();
+            let source = edit_document("", &key, Some(&value)).unwrap();
+            let saved = resolve(&parse(&source).unwrap(), &BTreeMap::new()).unwrap();
+            let saved = super::rows(&saved)
+                .into_iter()
+                .find(|row| row.name == key)
+                .unwrap();
+            assert_eq!(saved.value, row.value);
+            assert_eq!(saved.source, "file");
+        }
+    }
 }

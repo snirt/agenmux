@@ -6,6 +6,7 @@ use std::process::{Command, Output};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_REPO: &str = "https://github.com/snirt/agenmux";
+pub(crate) const CURRENT_TAG: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 
 pub(crate) fn repo() -> String {
     crate::compat_env("AGENMUX_REPO", "AGENTS_MON_REPO").unwrap_or_else(|| DEFAULT_REPO.to_string())
@@ -40,7 +41,7 @@ pub(crate) fn package_engine(package: &Path) -> PathBuf {
     }
 }
 
-pub(crate) fn latest_file(plugin_dir: &Path) -> PathBuf {
+fn latest_file(plugin_dir: &Path) -> PathBuf {
     release_dir(plugin_dir).join(".agenmux-latest")
 }
 
@@ -50,6 +51,29 @@ fn tags_file(plugin_dir: &Path) -> PathBuf {
 
 fn legacy_latest_file(plugin_dir: &Path) -> PathBuf {
     release_dir(plugin_dir).join(".agents-mon-latest")
+}
+
+fn legacy_tags_file(plugin_dir: &Path) -> PathBuf {
+    release_dir(plugin_dir).join(".agents-mon-tags")
+}
+
+// Startup and the picker only read local state. Only an explicit update or
+// refresh may fall back to the network.
+fn cached_latest(plugin_dir: &Path) -> Option<String> {
+    first_line(&latest_file(plugin_dir))
+        .or_else(|| first_line(&legacy_latest_file(plugin_dir)))
+        .filter(|tag| valid_tag(tag))
+}
+
+pub(crate) fn update_available(plugin_dir: &Path, current: &str) -> Option<String> {
+    cached_latest(plugin_dir).filter(|tag| compare_tags(tag, current).is_gt())
+}
+
+pub(crate) fn cached_tags(plugin_dir: &Path) -> Vec<String> {
+    let raw = fs::read_to_string(tags_file(plugin_dir))
+        .or_else(|_| fs::read_to_string(legacy_tags_file(plugin_dir)))
+        .unwrap_or_default();
+    sorted_tags(raw.lines().map(str::trim))
 }
 
 fn run(program: impl AsRef<OsStr>, args: &[&str]) -> std::io::Result<Output> {
@@ -163,6 +187,15 @@ pub(crate) fn compare_tags(left: &str, right: &str) -> Ordering {
     }
 }
 
+fn sorted_tags<'a>(candidates: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut tags: Vec<_> = candidates
+        .filter(|tag| valid_tag(tag))
+        .map(str::to_owned)
+        .collect();
+    tags.sort_by(|left, right| compare_tags(right, left).then_with(|| right.cmp(left)));
+    tags
+}
+
 fn remote_tags(repo: &str, latest: &str) -> Vec<String> {
     let Ok(output) = Command::new("git")
         .args(["ls-remote", "--tags", "--refs", repo])
@@ -175,14 +208,12 @@ fn remote_tags(repo: &str, latest: &str) -> Vec<String> {
     if !output.status.success() {
         return Vec::new();
     }
-    let mut tags: Vec<String> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| line.split_whitespace().nth(1))
-        .filter_map(|reference| reference.strip_prefix("refs/tags/"))
-        .filter(|tag| valid_tag(tag))
-        .map(str::to_string)
-        .collect();
-    tags.sort_by(|left, right| compare_tags(right, left).then_with(|| right.cmp(left)));
+    let mut tags = sorted_tags(
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.split_whitespace().nth(1))
+            .filter_map(|reference| reference.strip_prefix("refs/tags/")),
+    );
     tags.iter()
         .position(|tag| tag == latest)
         .map_or_else(Vec::new, |start| tags.split_off(start))
@@ -248,10 +279,7 @@ fn resolve_target(plugin_dir: &Path, requested: &str) -> Option<String> {
     if requested != "latest" {
         return valid_tag(requested).then(|| requested.to_string());
     }
-    first_line(&latest_file(plugin_dir))
-        .or_else(|| first_line(&legacy_latest_file(plugin_dir)))
-        .filter(|tag| valid_tag(tag))
-        .or_else(|| latest_remote_tag(&repo()))
+    cached_latest(plugin_dir).or_else(|| latest_remote_tag(&repo()))
 }
 
 pub(crate) fn git_output(plugin_dir: &Path, args: &[&str]) -> Option<Output> {
@@ -645,6 +673,54 @@ mod tests {
         assert_eq!(compare_tags("v1.2.3-rc1", "v1.2.2"), Ordering::Greater);
         assert_eq!(compare_tags("v1.2.3", "v1.2.3-rc1"), Ordering::Greater);
         assert_eq!(compare_tags("v1.2.3-rc10", "v1.2.3-rc2"), Ordering::Greater);
+    }
+
+    #[test]
+    fn picker_and_manual_updates_accept_the_same_releases() {
+        let scratch = Scratch::new("agenmux-release-tags").unwrap();
+        let dir = &scratch.0;
+        assert!(cached_tags(dir).is_empty());
+        assert_eq!(cached_latest(dir), None);
+        atomic_write(&legacy_tags_file(dir), "v1.9\nvnext\nv1.10\nv1.10-rc1\n").unwrap();
+        atomic_write(&legacy_latest_file(dir), "v1.10\n").unwrap();
+        assert_eq!(cached_tags(dir), ["v1.10", "v1.10-rc1", "v1.9"]);
+        assert_eq!(resolve_target(dir, "latest").as_deref(), Some("v1.10"));
+        assert_eq!(update_available(dir, "v1.9").as_deref(), Some("v1.10"));
+        atomic_write(&tags_file(dir), "vnext\nv1.2.3-rc.1\nv1.0\nv1.2.3\n").unwrap();
+        assert_eq!(cached_tags(dir), ["v1.2.3", "v1.2.3-rc.1", "v1.0"]);
+        assert_eq!(resolve_target(dir, "vnext"), None);
+        for tag in cached_tags(dir) {
+            assert_eq!(resolve_target(dir, &tag), Some(tag));
+        }
+        atomic_write(&latest_file(dir), "v1.2.3\n").unwrap();
+        assert_eq!(resolve_target(dir, "latest").as_deref(), Some("v1.2.3"));
+        assert_eq!(
+            update_available(dir, "v1.2.3-rc1").as_deref(),
+            Some("v1.2.3")
+        );
+        // An invalid canonical cache must not resurrect stale legacy data.
+        atomic_write(&latest_file(dir), "vnext\n").unwrap();
+        assert_eq!(cached_latest(dir), None);
+    }
+
+    #[test]
+    fn update_notice_only_for_a_newer_release() {
+        let scratch = Scratch::new("agenmux-release-notice").unwrap();
+        let dir = &scratch.0;
+        assert_eq!(update_available(dir, "v1.2.3"), None);
+        for tag in [
+            "v1.2.3",
+            "v1.2.3.0",
+            "v1.2.3-rc.1",
+            "v1.2.2",
+            "garbage",
+            "v9;invalid",
+        ] {
+            atomic_write(&latest_file(dir), &format!("{tag}\n")).unwrap();
+            assert_eq!(update_available(dir, "v1.2.3"), None, "{tag}");
+        }
+        atomic_write(&latest_file(dir), "v1.2.4\n").unwrap();
+        assert_eq!(update_available(dir, "v1.2.3").as_deref(), Some("v1.2.4"));
     }
 
     #[test]

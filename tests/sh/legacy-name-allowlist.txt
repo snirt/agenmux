@@ -51,7 +51,6 @@ src/release.rs:        "agents-mon"
 src/release.rs:        package.join("target/release/agents-mon")
 src/release.rs:    crate::compat_env("AGENMUX_REPO", "AGENTS_MON_REPO").unwrap_or_else(|| DEFAULT_REPO.to_string())
 src/release.rs:    release_dir(plugin_dir).join(".agents-mon-latest")
+src/release.rs:    release_dir(plugin_dir).join(".agents-mon-tags")
 src/sidebar.rs:        popup_client: crate::compat_env("AGENMUX_POPUP_CLIENT", "AGENTS_MON_POPUP_CLIENT")
 src/sidebar.rs:    let pin = crate::compat_env("AGENMUX_PIN", "AGENTS_MON_PIN").filter(|p| !p.is_empty());
-src/sidebar/overlay.rs:        .or_else(|_| std::fs::read_to_string(release_dir.join(".agents-mon-latest")))
-src/sidebar/overlay.rs:        .or_else(|_| std::fs::read_to_string(release_dir.join(".agents-mon-tags")))

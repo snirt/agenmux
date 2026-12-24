@@ -7,6 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub const MAX_BYTES: usize = 65_536;
+const MAX_CELLS: u16 = 10_000;
 /// Closed sessions, windows and panes the undo list may keep; each holds a
 /// layout copy in the snapshot file.
 pub const MAX_UNDO_HISTORY: u16 = 100;
@@ -203,6 +204,16 @@ pub struct TmuxManagementConfig {
 // masquerade as string-only schema values (e.g. mode = { split = {} }).
 macro_rules! string_values {
     ($ty:ty, $reason:literal, $( $text:literal => $variant:ident ),+ $(,)?) => {
+        impl $ty {
+            pub(super) const VALUES: &'static [&'static str] = &[$($text),+];
+
+            pub(super) fn as_str(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $text, )+
+                }
+            }
+        }
+
         impl TryFrom<String> for $ty {
             type Error = &'static str;
             fn try_from(value: String) -> Result<Self, Self::Error> {
@@ -225,6 +236,7 @@ mod keys;
 mod launchers;
 mod report;
 mod resolve;
+mod settings;
 mod theme;
 
 pub use file::*;
@@ -232,6 +244,7 @@ pub use keys::*;
 pub use launchers::*;
 pub use report::*;
 pub use resolve::*;
+pub use settings::{rows, Row, ValueKind};
 pub use theme::*;
 
 pub fn parse(source: &str) -> Result<FileConfig, ConfigError> {
@@ -313,8 +326,11 @@ fn validate(config: &FileConfig) -> Result<(), ConfigError> {
                 },
             ),
         ] {
-            if value.is_some_and(|v| !(1..=10000).contains(&v)) {
-                return Err(ConfigError::invalid(field, "must be 1..=10000 cells"));
+            if value.is_some_and(|v| !(1..=MAX_CELLS).contains(&v)) {
+                return Err(ConfigError::invalid(
+                    field,
+                    format!("must be 1..={MAX_CELLS} cells"),
+                ));
             }
         }
     }
@@ -337,7 +353,7 @@ fn validate(config: &FileConfig) -> Result<(), ConfigError> {
     {
         return Err(ConfigError::invalid(
             "tmux_management.undo_history",
-            "must be 0..=100",
+            format!("must be 0..={MAX_UNDO_HISTORY}"),
         ));
     }
     let k = config.keys.as_ref();
@@ -544,7 +560,7 @@ clear = ["C-u"]
     /// The shipped example spells out every default, so it must resolve to them.
     #[test]
     fn shipped_example_spells_out_the_defaults() {
-        let example = parse(include_str!("../../examples/config.toml")).unwrap();
+        let example = parse(include_str!("../examples/config.toml")).unwrap();
         let mut resolved = resolve(&example, &Default::default()).unwrap();
         let defaults = resolve(&Default::default(), &Default::default()).unwrap();
         assert_eq!(
