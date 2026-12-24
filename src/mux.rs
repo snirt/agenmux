@@ -1,6 +1,6 @@
 // Multiplexer seam: what the scan, sidebar and daemon need from the server
-// hosting the agent panes. tmux and Rex are the backends. Code outside
-// src/mux/ never names either: it calls `Multiplexer`, or the functions here
+// hosting the agent panes. tmux and Rex are the backends. Code outside the
+// mux module never names either: it calls `Multiplexer`, or the functions here
 // for work that holds no connection.
 #[cfg(test)]
 pub mod fake;

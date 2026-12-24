@@ -4,9 +4,9 @@
 # except the ownership check can end the process.
 set -uo pipefail
 
-DIR="$(cd "$(dirname "$0")/.." && pwd)"
-. "$DIR/tests/helpers/poll.sh"
-. "$DIR/tests/helpers/daemon.sh"
+DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+. "$DIR/tests/sh/helpers/poll.sh"
+. "$DIR/tests/sh/helpers/daemon.sh"
 BIN="${AGENMUX_BIN:-$DIR/target/release/agenmux}"
 [ -x "$BIN" ] || exit 0
 command -v tmux >/dev/null || exit 0

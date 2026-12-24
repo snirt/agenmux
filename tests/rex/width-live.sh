@@ -4,7 +4,7 @@
 # sidebar settles at the dragged width without bumps and keeps it. It moves the
 # app between sessions, then returns to your window and restores your width.
 #
-#   tests/rex-width-live.sh [cols...]    (default: 32 26)
+#   tests/rex/width-live.sh [cols...]    (default: 32 26)
 #
 # Needs the Rex app showing a window, the agenmux sidebar on, rex, jq, python3.
 set -euo pipefail

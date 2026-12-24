@@ -2,7 +2,7 @@
 # agents/pi.conf SUBJECT_CMD against synthetic session stores: which session
 # file a pane gets, and that the cost stays bounded however many and however
 # large the files are (#256: one cwd with 171 files / 140 MB took ~18s).
-DIR="$(cd "$(dirname "$0")/.." && pwd)"
+DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 fail=0
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT

@@ -2,7 +2,7 @@
 # install.sh must be idempotent and install once, outside any multiplexer's
 # own directories, for tmux (a run-shell line) and Rex alike.
 set -u
-DIR="$(cd "$(dirname "$0")/.." && pwd)"
+DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 fail=0
 home="$(mktemp -d)"
 trap 'rm -rf "$home"' EXIT
@@ -11,8 +11,8 @@ export HOME="$home" TMUX_TMPDIR="$home" AGENMUX_REPO="$home/src"
 # a developer's Rex install must not join the tmux cases; Rex has its own below
 export AGENMUX_MUX=tmux
 unset TMUX XDG_CONFIG_HOME XDG_DATA_HOME REX_CONFIG
-# shellcheck source=tests/helpers/install-fixture.sh
-. "$DIR/tests/helpers/install-fixture.sh"
+# shellcheck source=tests/sh/helpers/install-fixture.sh
+. "$DIR/tests/sh/helpers/install-fixture.sh"
 install_fixture "$DIR" "$home/src"
 
 check() {

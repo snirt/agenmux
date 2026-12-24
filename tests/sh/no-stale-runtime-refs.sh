@@ -3,7 +3,7 @@
 # Historical plans and captured screens are evidence, not executable contracts.
 set -euo pipefail
 
-DIR="${AGENMUX_REF_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+DIR="${AGENMUX_REF_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
 removed=""
 for name in scan sidebar client follow click scroll hooks mirror-add orphan pin restore teardown update; do
   removed="${removed}${removed:+|}scripts/${name}\\.sh"
@@ -35,14 +35,14 @@ legacy_found="$(cd "$DIR" && {
   find agenmux.tmux agents-mon.tmux scripts src Cargo.toml .github/workflows -type f \
     -exec grep -HE "$legacy_pattern" {} + | LC_ALL=C sort
 } 2>/dev/null || true)"
-legacy_expected="$(cat "$DIR/tests/legacy-name-allowlist.txt")"
+legacy_expected="$(cat "$DIR/tests/sh/legacy-name-allowlist.txt")"
 if [ -n "$stale_removed" ]; then
   printf 'stale Rust-only runtime references:\n%s\n' "$stale_removed" >&2
   exit 1
 fi
 if [ "$legacy_found" != "$legacy_expected" ]; then
   printf 'legacy-name compatibility allowlist changed:\n' >&2
-  diff -u "$DIR/tests/legacy-name-allowlist.txt" \
+  diff -u "$DIR/tests/sh/legacy-name-allowlist.txt" \
     <(printf '%s\n' "$legacy_found") >&2 || true
   exit 1
 fi

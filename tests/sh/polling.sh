@@ -3,8 +3,8 @@
 # synthetic panes. No user's server, configuration, or agent API is touched.
 set -euo pipefail
 
-DIR="$(cd "$(dirname "$0")/.." && pwd)"
-. "$DIR/tests/helpers/poll.sh"
+DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+. "$DIR/tests/sh/helpers/poll.sh"
 BIN="${AGENMUX_BIN:-$DIR/target/release/agenmux}"
 [ -x "$BIN" ] || {
   echo "SKIP polling: release binary missing"

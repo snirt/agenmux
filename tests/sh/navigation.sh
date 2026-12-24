@@ -38,8 +38,8 @@ viewport_line() {
 }
 export TERM=xterm
 
-DIR="$(cd "$(dirname "$0")/.." && pwd)"
-. "$DIR/tests/helpers/poll.sh"
+DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+. "$DIR/tests/sh/helpers/poll.sh"
 BIN="${AGENMUX_BIN:-$DIR/target/release/agenmux}"
 [ -x "$BIN" ] || exit 0
 command -v tmux >/dev/null || exit 0
@@ -57,13 +57,14 @@ export XDG_STATE_HOME="$tmp/state"
 mkdir -p "$XDG_CONFIG_HOME/agenmux"
 printf '[display]\nshow_all_panes = false\n[tmux_management]\nenabled = false\n[keys.normal]\nup = ["K"]\n' >"$XDG_CONFIG_HOME/agenmux/config.toml"
 sock="$tmp/sock"
+# Preserve the tabs in pane listings and the glyphs in captured frames even
+# when the shell that launched the harness has no UTF-8 locale.
+tmux() { command tmux -u "$@"; }
 input="$tmp/client-input"
 client_pid=''
 secondary_pid=''
 input_open=0
 cleaned=0
-rows_own=''
-vanished_rows=''
 
 cleanup() {
   [ "$cleaned" -eq 0 ] || return
@@ -74,15 +75,9 @@ cleanup() {
   fi
   [ -z "$client_pid" ] || wait "$client_pid" 2>/dev/null || true
   [ -z "$secondary_pid" ] || wait "$secondary_pid" 2>/dev/null || true
-  rm -f "$input" "$sock" "$tmp/agenmux-keys" \
-    "$tmp/agenmux-rows" "$tmp/agenmux-scan-cache" "$tmp/codex" \
-    "$tmp/script.log" "$tmp/secondary.log" \
-    "$tmp/wheel-reader" "$tmp/wheel-key" "$tmp/wheel-ready" \
-    "$tmp/agenmux-wheel"
-  [ -z "$rows_own" ] || rm -f "$rows_own"
-  [ -z "$vanished_rows" ] || rm -f "$vanished_rows"
-  rm -rf "$tmp/xdg"
-  rmdir "$tmp" 2>/dev/null || true
+  # This harness owns the entire mktemp tree, including logs, snapshots
+  # and the row maps of panes that vanished before teardown.
+  rm -rf -- "$tmp"
 }
 trap cleanup EXIT
 trap 'exit 130' HUP INT TERM
@@ -114,9 +109,10 @@ tmux -S "$sock" bind-key -n M-l if -F '#{E:@editor-pane}' 'send-keys M-l' 'resiz
 expect -f - "$input" "$sock" >"$tmp/script.log" 2>&1 <<'EXPECT' &
 log_user 0
 set timeout -1
-set input [lindex $argv 0]
-set socket [lindex $argv 1]
-spawn tmux -S $socket attach-session -t navigation
+if {$argc != 2} {error "expected input FIFO and socket paths"}
+lassign $argv input socket
+if {[file pathtype $socket] ne "absolute" || ![file exists $socket]} {error "missing tmux socket"}
+spawn tmux -u -N -S $socket attach-session -t navigation
 set tmux_spawn $spawn_id
 set keys [open $input r]
 fconfigure $keys -blocking 0 -buffering none -translation binary
@@ -134,8 +130,9 @@ fileevent $keys readable relay_key
 expect -i $tmux_spawn eof
 EXPECT
 client_pid=$!
-# Opening the writer after expect starts unblocks its FIFO reader.
-exec 9>"$input"
+# A failed attach must reach the bounded client check below even if expect
+# exited before opening its end of the FIFO.
+exec 9<>"$input"
 input_open=1
 
 client=''
@@ -239,7 +236,12 @@ for direction in l h; do
     exit 1
   fi
 done
-before_resize_navigation="$(sidebar_cursor)"
+# tmux reports the new pane width before the daemon has drawn the new frame.
+for _ in $(tries 30); do
+  before_resize_navigation="$(sidebar_cursor)"
+  [ -n "$before_resize_navigation" ] && break
+  sleep 0.05
+done
 printf 'j' >&9
 for _ in $(tries 30); do
   after_resize_down="$(sidebar_cursor)"
@@ -504,8 +506,10 @@ work="$(tmux -S "$sock" list-panes -t navigation: \
 expect -f - "$sock" >"$tmp/secondary.log" 2>&1 <<'EXPECT' &
 log_user 0
 set timeout -1
+if {$argc != 1} {error "expected a socket path"}
 set socket [lindex $argv 0]
-spawn tmux -S $socket attach-session -t navigation
+if {[file pathtype $socket] ne "absolute" || ![file exists $socket]} {error "missing tmux socket"}
+spawn tmux -u -N -S $socket attach-session -t navigation
 expect -i $spawn_id eof
 EXPECT
 secondary_pid=$!

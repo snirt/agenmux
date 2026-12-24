@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -eu
 
-DIR="$(cd "$(dirname "$0")/.." && pwd)"
+DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 tmp="$(mktemp -d)"
 trap '[ -n "${KEEP_TMP:-}" ] || rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/plugin/scripts" "$tmp/plugin/target/release" "$tmp/plugin/target/debug" "$tmp/bin"

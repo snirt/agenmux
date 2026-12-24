@@ -9,8 +9,8 @@ has() { [[ $1 == *"$2"* ]]; }
 has_re() { [[ $1 =~ $2 ]]; }
 has_line() { [[ $'\n'"$1"$'\n' == *$'\n'"$2"$'\n'* ]]; }
 
-DIR="$(cd "$(dirname "$0")/.." && pwd)"
-. "$DIR/tests/helpers/poll.sh"
+DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+. "$DIR/tests/sh/helpers/poll.sh"
 
 root="$(mktemp -d "${TMPDIR:-/tmp}/agenmux-sanity.XXXXXX")"
 plugin="$root/plugin"
@@ -316,7 +316,7 @@ active_socket=""
 # dotfiles.
 install_socket="agenmux-sanity-install-$$"
 active_socket="$install_socket"
-. "$DIR/tests/helpers/install-fixture.sh"
+. "$DIR/tests/sh/helpers/install-fixture.sh"
 install_fixture "$DIR" "$root/src"
 tmux -L "$install_socket" -f /dev/null new-session -d -s install -x 100 -y 30
 install_path="$(tmux -L "$install_socket" display-message -p '#{socket_path}')"
@@ -397,7 +397,7 @@ downloaded="$plugin/target/release/agenmux"
 # the sidebar's update notice and version picker read these
 [ -s "$plugin/target/release/.agenmux-latest" ]
 [ -s "$plugin/target/release/.agenmux-tags" ]
-state="$("$downloaded" detect "$plugin/agents/codex.conf" "$DIR/tests/fixtures/codex-blocked.txt")"
+state="$("$downloaded" detect "$plugin/agents/codex.conf" "$DIR/tests/fixtures/codex/blocked.txt")"
 [ "$state" = blocked ]
 printf 'ok   downloaded binary verified and executed\n'
 printf 'time download: %ss\n' "$download_seconds"
