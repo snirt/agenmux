@@ -32,14 +32,20 @@ pub struct QuickLauncher {
     pub enabled: bool,
 }
 
-pub(super) const QUICK_LAUNCHER_FIELDS: &[&str] = &[
-    "sequence",
-    "label",
-    "command",
-    "args",
-    "working_directory",
-    "enabled",
-];
+impl QuickLauncher {
+    pub(super) fn custom(id: &str, entry: &QuickLauncherConfig) -> Self {
+        Self {
+            id: id.to_owned(),
+            sequence: entry.sequence.clone().unwrap_or_default(),
+            label: entry.label.clone().unwrap_or_default(),
+            command: entry.command.clone().unwrap_or_default(),
+            args: Vec::new(),
+            working_directory: LauncherWorkingDirectory::Selected,
+            enabled: true,
+        }
+    }
+}
+
 const MAX_QUICK_LAUNCHERS: usize = 32;
 
 fn default_quick_launchers() -> BTreeMap<String, QuickLauncher> {
@@ -96,9 +102,9 @@ pub(super) fn resolve_quick_launchers(
     let mut launchers = default_quick_launchers();
     let mut sources = BTreeMap::new();
     for launcher in launchers.values() {
-        for field in QUICK_LAUNCHER_FIELDS {
+        for field in settings::LAUNCHER_FIELDS {
             sources.insert(
-                format!("quick_launchers.{}.{field}", launcher.id),
+                format!("quick_launchers.{}.{}", launcher.id, field.name),
                 "default".into(),
             );
         }
@@ -165,15 +171,7 @@ pub(super) fn resolve_quick_launchers(
 
             let launcher = launchers
                 .entry(id.clone())
-                .or_insert_with(|| QuickLauncher {
-                    id: id.clone(),
-                    sequence: entry.sequence.clone().unwrap_or_default(),
-                    label: entry.label.clone().unwrap_or_default(),
-                    command: entry.command.clone().unwrap_or_default(),
-                    args: Vec::new(),
-                    working_directory: LauncherWorkingDirectory::Selected,
-                    enabled: true,
-                });
+                .or_insert_with(|| QuickLauncher::custom(id, entry));
             for (name, supplied) in [
                 ("sequence", entry.sequence.is_some()),
                 ("label", entry.label.is_some()),

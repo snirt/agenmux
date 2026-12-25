@@ -20,18 +20,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const STATUS_TICK: Duration = Duration::from_millis(250);
-const TEXT_ANIMATION_INTERVAL: Duration = Duration::from_micros(66_667);
-const TEXT_ANIMATION_ACTIVE_STEPS: u32 = 24;
-const TEXT_ANIMATION_CYCLE_STEPS: u32 = 30;
 const PERIODIC_SCAN: Duration = Duration::from_secs(2);
 const OUTPUT_SCAN_MIN: Duration = Duration::from_millis(500);
 /// Scans block the loop for tens to hundreds of ms. Holding j/k leaves the key
 /// FIFO empty between repeats, so scans wait for a pause this long.
 const NAVIGATION_QUIET: Duration = Duration::from_millis(250);
-/// How long a created pane may take to appear in the scan before its
-/// selection is given up: a few periodic scans on a loaded server.
-const PENDING_SELECT_PATIENCE: Duration = Duration::from_secs(10);
 
 struct ScanSchedule {
     next_periodic: Instant,
@@ -109,14 +102,17 @@ use crate::input::{
     read_sequence_key, settings_keys, Key, KeySequence, RawMode, SequenceAction, SequenceResult,
 };
 
+mod animation;
 mod daemon;
 pub use daemon::run_daemon;
 use daemon::Daemon;
 mod filter;
 mod overlay;
 mod render;
+mod selection;
 mod ui;
-use overlay::{update_available, Overlay};
+use overlay::Overlay;
+use selection::Selection;
 
 static WINCH: AtomicBool = AtomicBool::new(false);
 static QUIT: AtomicBool = AtomicBool::new(false);
@@ -141,13 +137,6 @@ enum DispatchResult {
     Continue,
     Break,
     QuietExit,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct PaneOccurrence {
-    session_id: String,
-    window_id: String,
-    pane: String,
 }
 
 #[derive(Clone, Debug)]
@@ -200,6 +189,18 @@ fn mutation_owner(overlay: &Overlay) -> Option<&str> {
     }
 }
 
+/// A scan plus its visible projection. The unfiltered inventory stays
+/// available to selection and commands even when the search has no matches.
+#[derive(Default)]
+struct PaneList {
+    rows: Vec<PaneRow>,
+    panes: Vec<PaneMeta>,
+    visible: Vec<VisiblePane>,
+    active: String,
+    active_session: String,
+    plugin_selected: bool,
+}
+
 pub struct Sidebar {
     mux: Box<dyn Multiplexer>,
     settings: crate::app_config::LiveConfig,
@@ -220,17 +221,12 @@ pub struct Sidebar {
     subj: scan::SubjectCache,
     screens: scan::ScreenCache,
     tracker: Tracker,
-    rows: Vec<PaneRow>, // complete debounced view-model; never filter cache/status
-    panes: Vec<PaneMeta>, // latest complete sidebar-excluded inventory
-    visible: Vec<VisiblePane>, // selectable rows, including all-pane session/window headers
+    list: PaneList,
+    selection: Selection,
     search: ui::Search,
     attention_filter: bool,
     // Collapsed session and window ids ("$n"/"@n"): stable across rescans.
     collapsed: HashSet<String>,
-    /// `v`/`V` selection by tmux id ("$n"/"@n"/"%n"), apart from the cursor.
-    marked: HashSet<String>,
-    /// `V` range start; the range runs from it to the cursor in visible order.
-    range_anchor: Option<String>,
     /// Persisted collapse state and layout; opened only by the runtime entry
     /// points, so tests never touch the user's state dir.
     snapshot: Option<crate::snapshot::Store>,
@@ -240,25 +236,10 @@ pub struct Sidebar {
     flash: Option<(String, Instant)>,
     /// A terminal escape (a clipboard copy) for the next frame to carry.
     escape: String,
-    sel: usize,    // 1-based index into visible, like the bash script
     scroll: usize, // first visible list line
     follow_selection: bool,
-    sel_pane: String,
-    sel_occurrence: Option<PaneOccurrence>,
-    last_active: String,
-    /// Row to select once a scan lists it: a pane this sidebar just created,
-    /// which the focus follower cannot see because focus stays here. A loaded
-    /// server can list the pane a scan or two late, so it waits with a
-    /// deadline rather than for one scan.
-    pending_select: Option<(String, Instant)>,
-    active: String,
-    active_session: String,
-    plugin_selected: bool,
-    tick: u32,
-    text_animation_step: u32,
-    animated_text_visible: bool,
-    finished_visible: bool,
-    finished_fade: u8,
+    animation: animation::Clock,
+    activity: animation::Activity,
     animation_frame: Option<render::AnimationFrame>,
     animation_patched: bool,
     self_pane: String,
@@ -305,7 +286,7 @@ fn new_sidebar(
     let confs = crate::conf::load_all(&plugin_dir);
     // read once: the check behind it runs at most daily, and switching version
     // restarts the engine anyway
-    let update = update_available(&plugin_dir);
+    let update = crate::release::update_available(&plugin_dir, crate::release::CURRENT_TAG);
     let update_ready = update.is_some() && update == crate::autoupdate::ready_target(&plugin_dir);
     let adopted_show_all_panes = settings.show_all_panes;
     let config_show_all = settings.show_all_panes;
@@ -332,34 +313,20 @@ fn new_sidebar(
         subj: seeded_subjects,
         screens: scan::ScreenCache::default(),
         tracker: Tracker::default(),
-        rows: Vec::new(),
-        panes: Vec::new(),
-        visible: Vec::new(),
+        list: PaneList::default(),
+        selection: Selection::default(),
         search: ui::Search::default(),
         attention_filter: false,
         collapsed: HashSet::new(),
-        marked: HashSet::new(),
-        range_anchor: None,
         snapshot: None,
         key_sequence: KeySequence::default(),
         refresh_requested: false,
         flash: None,
         escape: String::new(),
-        sel: 1,
         scroll: 0,
-        sel_pane: String::new(),
-        sel_occurrence: None,
         follow_selection: true,
-        last_active: String::new(),
-        pending_select: None,
-        active: String::new(),
-        active_session: String::new(),
-        plugin_selected: false,
-        tick: 0,
-        text_animation_step: 0,
-        animated_text_visible: false,
-        finished_visible: false,
-        finished_fade: 0,
+        animation: animation::Clock::default(),
+        activity: animation::Activity::default(),
         animation_frame: None,
         animation_patched: false,
         self_pane,
@@ -379,8 +346,8 @@ fn new_sidebar(
     };
     // Agent-only mode can show the whole cached projection immediately.
     if !sb.settings.settings.show_all_panes {
-        sb.rows = cached_rows;
-        sb.rows.retain(|r| r.pane != sb.self_pane);
+        sb.list.rows = cached_rows;
+        sb.list.rows.retain(|r| r.pane != sb.self_pane);
     }
     sb.rebuild_visible(false);
     sb
@@ -441,7 +408,7 @@ pub fn run(plugin_dir: PathBuf) -> i32 {
     sb.snapshot = crate::snapshot::Store::open(sb.mux.as_mut());
     sb.pin = pin;
     // tty mode is the popup: while it is visible it owns input.
-    sb.plugin_selected = true;
+    sb.list.plugin_selected = true;
     sb.render(true);
     // A launch activating this release confirms it on the first frame.
     if let Some(ready) = std::env::var_os("AGENMUX_READY") {
@@ -499,21 +466,10 @@ fn navigation_key(key: &Key) -> Option<(NavigationTarget, i64)> {
     }
 }
 
-/// Follow the same two-on, two-off tick cycle as the finished status glyph.
-fn finished_fade(tick: u32, until_next_tick: Duration) -> u8 {
-    let elapsed = STATUS_TICK.saturating_sub(until_next_tick).as_secs_f32();
-    let phase = (tick % 4) as f32 + elapsed / STATUS_TICK.as_secs_f32();
-    let strength = 1.0 - (phase - 2.0).abs() * 0.5;
-    let eased = strength * strength * (3.0 - 2.0 * strength);
-    (eased * f32::from(u8::MAX)).round() as u8
-}
-
 /// Returns true when the loop ended because another daemon took ownership.
 fn event_loop(sb: &mut Sidebar) -> bool {
     let key_fd = sb.daemon.as_ref().map_or(0, |d| d.keys_fd);
     let mut scans = ScanSchedule::new(Instant::now());
-    let mut next_tick = Instant::now();
-    let mut text_animation_started = None;
     loop {
         if QUIT.load(Ordering::Relaxed) {
             trace!("event loop exit: termination signal");
@@ -612,58 +568,20 @@ fn event_loop(sb: &mut Sidebar) -> bool {
                 scans.observe_output(now);
             }
         }
-        let animating = sb.animating();
-        // deadline-based tick: held keys keep poll_inputs returning early, so
-        // advancing on poll timeout would freeze the spinner during key repeat
-        let spinner_due = animating && now >= next_tick;
-        if spinner_due {
-            sb.tick = (sb.tick + 1) % 40; // divisible by 8 (spin) and 4 (blink)
-            next_tick = now + STATUS_TICK;
+        let (repaint, animation_deadline) =
+            sb.animation
+                .advance(now, sb.activity, &sb.settings.settings);
+        match repaint {
+            animation::Repaint::Status => sb.render_status_tick(),
+            animation::Repaint::Text if !sb.render_animated_rows() => sb.render(false),
+            _ => {}
         }
 
-        let (text_animation_step, animation_wait) =
-            if sb.animated_text_visible && sb.settings.settings.text_animations() {
-                let started = *text_animation_started.get_or_insert(now);
-                let elapsed = now.saturating_duration_since(started).as_micros();
-                let interval = TEXT_ANIMATION_INTERVAL.as_micros();
-                let step = (elapsed / interval % u128::from(TEXT_ANIMATION_CYCLE_STEPS)) as u32;
-                let (step, frames_until_wake) =
-                    if step >= TEXT_ANIMATION_ACTIVE_STEPS && !sb.finished_visible {
-                        (0, TEXT_ANIMATION_CYCLE_STEPS - step + 1)
-                    } else {
-                        (step, 1)
-                    };
-                let wait = interval * u128::from(frames_until_wake) - elapsed % interval;
-                (step, Some(Duration::from_micros(wait as u64)))
-            } else {
-                text_animation_started = None;
-                (0, None)
-            };
-        let text_animation_due = text_animation_step != sb.text_animation_step;
-        if (text_animation_due || spinner_due)
-            && sb.finished_visible
-            && sb.settings.settings.text_animations()
-        {
-            sb.finished_fade = finished_fade(sb.tick, next_tick.saturating_duration_since(now));
-        } else if !sb.finished_visible || !sb.settings.settings.text_animations() {
-            sb.finished_fade = 0;
-        }
-        sb.text_animation_step = text_animation_step;
-        if spinner_due {
-            sb.render_status_tick();
-        } else if text_animation_due && !sb.render_animated_rows() {
-            sb.render(false);
-        }
-
-        // Idle sidebars sleep until the next scan or input event.
         let mut wake = scans
             .next_deadline(sb.screens.next_expiry())
             .saturating_duration_since(now);
-        if animating {
-            wake = wake.min(next_tick.saturating_duration_since(now));
-        }
-        if let Some(wait) = animation_wait {
-            wake = wake.min(wait);
+        if let Some(deadline) = animation_deadline {
+            wake = wake.min(deadline.saturating_duration_since(now));
         }
         if let Some(deadline) = sb.key_sequence.deadline(sequence_timeout) {
             wake = wake.min(deadline.saturating_duration_since(now));
@@ -848,7 +766,7 @@ impl Sidebar {
                     crate::input::SequenceDispatch::QuickLauncher(id),
                     client,
                 ) => {
-                    self.clear_marks();
+                    self.selection.clear_marks(&self.list);
                     self.begin_quick_launcher(&id, client)
                 }
                 SequenceResult::Pending | SequenceResult::Miss => DispatchResult::Continue,
@@ -878,7 +796,7 @@ impl Sidebar {
         }
         match key {
             Key::First => self.select_index(1),
-            Key::Last => self.select_index(self.visible.len()),
+            Key::Last => self.select_index(self.list.visible.len()),
             Key::Down => self.move_sel(1),
             Key::Up => self.move_sel(-1),
             Key::WheelUp => self.scroll_viewport(-1),
@@ -903,7 +821,7 @@ impl Sidebar {
             Key::ToggleAttention => self.toggle_attention_filter(),
             // Esc drops a selection before it clears filters.
             Key::AllStates => {
-                if !self.clear_marks() {
+                if !self.selection.clear_marks(&self.list) {
                     self.clear_filter()
                 }
             }
@@ -915,8 +833,8 @@ impl Sidebar {
             Key::ExpandAll => self.set_all_collapsed(false),
             Key::RestoreLayout => self.restore_layout(),
             Key::Undo => self.undo(),
-            Key::Mark => self.toggle_mark(),
-            Key::MarkRange => self.toggle_range(),
+            Key::Mark => self.selection.toggle_mark(&self.list),
+            Key::MarkRange => self.selection.toggle_range(&self.list),
             Key::DismissLayout => {
                 if let Some(store) = self.snapshot.as_mut() {
                     store.dismiss();
@@ -958,16 +876,14 @@ impl Sidebar {
         DispatchResult::Continue
     }
 
-    fn selected_pane(&self) -> Option<(VisiblePane, PaneMeta)> {
-        let selected = self
-            .cursor_row()
-            .and_then(|row| self.visible.get(row).copied())?;
-        let pane = self
-            .panes
-            .iter()
-            .find(|pane| pane.pane == self.visible_pane_id(selected))?
-            .clone();
-        Some((selected, pane))
+    fn select_index(&mut self, ordinal: usize) {
+        self.selection.select(&self.list, ordinal);
+        self.follow_selection = true;
+    }
+
+    fn move_sel(&mut self, delta: i64) {
+        self.selection.move_by(&self.list, delta);
+        self.follow_selection = true;
     }
 
     /// The client a key acts for: its own, the popup's, or the backend's.
@@ -987,15 +903,15 @@ impl Sidebar {
             trace!("mutation ignored: invoking tmux client is unknown");
             return DispatchResult::Continue;
         };
-        let marked = self.marked_ids();
+        let marked = self.selection.marked_ids(&self.list);
         if action == SequenceAction::Delete && !marked.is_empty() {
             return self.delete_marked(&marked, client);
         }
         // Every other command acts on the cursor row and ends the selection.
-        self.clear_marks();
+        self.selection.clear_marks(&self.list);
         // The row the user sees: with the client elsewhere, the cursor
-        // follows the active pane while `sel` may lag one scan behind.
-        let Some((selected, pane)) = self.selected_pane() else {
+        // follows the active pane while the selection may lag one scan behind.
+        let Some((selected, pane)) = self.selection.target(&self.list) else {
             self.mutation_error(&client, "selected pane no longer exists");
             return DispatchResult::Continue;
         };
@@ -1037,6 +953,7 @@ impl Sidebar {
         client: String,
     ) -> MutationTarget {
         let split_window = self
+            .list
             .panes
             .iter()
             .filter(|other| other.window_id == pane.window_id)
@@ -1076,10 +993,10 @@ impl Sidebar {
         let targets = marked
             .iter()
             .filter_map(|id| {
-                let i = self.panes.iter().position(|pane| {
+                let i = self.list.panes.iter().position(|pane| {
                     [&pane.session_id, &pane.window_id, &pane.pane].contains(&id)
                 })?;
-                let pane = &self.panes[i];
+                let pane = &self.list.panes[i];
                 let (row, covered) = if *id == pane.session_id {
                     (VisiblePane::Session(i), false)
                 } else if *id == pane.window_id {
@@ -1110,7 +1027,7 @@ impl Sidebar {
     }
 
     fn execute_deletes(&mut self, targets: &[MutationTarget]) -> DispatchResult {
-        self.clear_marks();
+        self.selection.clear_marks(&self.list);
         for target in targets {
             self.execute_mutation(target, "");
         }
@@ -1123,10 +1040,10 @@ impl Sidebar {
     /// and the cursor does not move.
     fn copy_reference(&mut self, client: Option<String>) {
         let client = self.invoking_client(client);
-        let mut ids = self.marked_ids();
-        self.clear_marks();
+        let mut ids = self.selection.marked_ids(&self.list);
+        self.selection.clear_marks(&self.list);
         if ids.is_empty() {
-            ids.extend(self.cursor_id());
+            ids.extend(self.selection.cursor_id(&self.list).map(str::to_owned));
         }
         if ids.is_empty() {
             if let Some(client) = &client {
@@ -1170,9 +1087,9 @@ impl Sidebar {
 
     /// Which record a row id names.
     fn kind_of(&self, id: &str) -> Kind {
-        if self.panes.iter().any(|pane| pane.session_id == id) {
+        if self.list.panes.iter().any(|pane| pane.session_id == id) {
             Kind::Session
-        } else if self.panes.iter().any(|pane| pane.window_id == id) {
+        } else if self.list.panes.iter().any(|pane| pane.window_id == id) {
             Kind::Window
         } else {
             Kind::Pane
@@ -1199,7 +1116,7 @@ impl Sidebar {
             self.mutation_error(&client, "launcher is no longer active");
             return DispatchResult::Continue;
         };
-        let Some((_, pane)) = self.selected_pane() else {
+        let Some((_, pane)) = self.selection.target(&self.list) else {
             self.mutation_error(&client, "selected pane no longer exists");
             return DispatchResult::Continue;
         };
@@ -1278,7 +1195,7 @@ impl Sidebar {
             }
         };
         self.refresh_requested = true;
-        self.pending_select = Some((pane.clone(), Instant::now()));
+        self.selection.wait_for(pane.clone(), Instant::now());
         if let Err(error) = self.mux.show(&target.client, &pane, false) {
             self.mutation_error(
                 &target.client,
@@ -1400,7 +1317,8 @@ impl Sidebar {
         self.refresh_requested = true;
         match target.action {
             SequenceAction::CreateWindow | SequenceAction::CreateSession => {
-                self.pending_select = Some((created_pane.clone(), Instant::now()));
+                self.selection
+                    .wait_for(created_pane.clone(), Instant::now());
                 if self
                     .show_created_pane(&target.client, &created_pane)
                     .is_err()
@@ -1472,11 +1390,7 @@ impl Sidebar {
         self.settings.settings.show_all_panes = effective;
         if effective != self.adopted_show_all_panes {
             self.adopted_show_all_panes = effective;
-            self.rebuild_visible(false);
-            if let Some(index) = self.active_visible_index() {
-                self.select_index(index + 1);
-            }
-            self.last_frame.clear();
+            self.rebuild_panes_view();
         }
     }
 
@@ -1547,19 +1461,19 @@ impl Sidebar {
             focus.discount_client(&self.popup_client);
             focus.plugin_selected = true;
         }
-        self.active = focus.active_pane;
-        self.active_session = focus.active_session;
-        self.plugin_selected = focus.plugin_selected;
+        self.list.active = focus.active_pane;
+        self.list.active_session = focus.active_session;
+        self.list.plugin_selected = focus.plugin_selected;
         // notifications only cover the attached session — follow the user so
         // drags and focus changes where they're looking react instantly
         // (background sessions wait for the 2s scan, which nobody can see)
         if self
             .daemon
             .as_ref()
-            .is_some_and(|daemon| daemon.attached != self.active_session)
-            && !self.active_session.is_empty()
+            .is_some_and(|daemon| daemon.attached != self.list.active_session)
+            && !self.list.active_session.is_empty()
         {
-            let sid = self.active_session.clone();
+            let sid = self.list.active_session.clone();
             if self.mux.follow_session(&sid) {
                 if let Some(daemon) = self.daemon.as_mut() {
                     daemon.attached = sid;
@@ -1568,45 +1482,28 @@ impl Sidebar {
         }
 
         let update = self.tracker.update(scanned, &focus.focused_panes);
-        self.rows = update.rows;
-        self.panes = panes;
+        self.list.rows = update.rows;
+        self.list.panes = panes;
         if let Some(store) = self.snapshot.as_mut() {
             store.limit = self.settings.settings.tmux_management_undo_history;
-            store.adopt(&mut self.collapsed, &self.panes);
+            store.adopt(&mut self.collapsed, &self.list.panes);
             // window layouts change without pane output; the 2s scan catches
             // them. Close notifications force a full scan, which logs the close;
             // a split's layout notification keeps a soon-closed window current.
             if periodic || changes.full || changes.layout {
                 if let Ok(windows) = self.mux.windows() {
-                    store.set_layout(&self.panes, &self.rows, &windows, || self.mux.live().ids);
+                    store.set_layout(&self.list.panes, &self.list.rows, &windows, || {
+                        self.mux.live().ids
+                    });
                 }
             }
-            store.save(&self.collapsed, &self.panes);
+            store.save(&self.collapsed, &self.list.panes);
         }
         for event in &update.events {
             let _ = crate::notifications::deliver(self.settings.settings.notifications, event);
         }
         self.rebuild_visible(false);
-        // single cursor: focus landing on a visible agent pane snaps selection
-        // to it; active filters never select a row they intentionally hid
-        if !self.active.is_empty() && self.active != self.last_active {
-            if let Some(i) = self.active_visible_index() {
-                self.select_index(i + 1);
-            }
-            self.last_active = self.active.clone();
-        }
-        if let Some((pane, since)) = self.pending_select.clone() {
-            let listed = self
-                .visible
-                .iter()
-                .position(|&row| row.is_pane() && self.visible_pane_id(row) == pane);
-            if let Some(i) = listed {
-                self.select_index(i + 1);
-            }
-            if listed.is_some() || since.elapsed() > PENDING_SELECT_PATIENCE {
-                self.pending_select = None;
-            }
-        }
+        self.follow_selection |= self.selection.after_scan(&self.list, Instant::now());
         Ok(())
     }
 
@@ -1670,7 +1567,7 @@ impl Sidebar {
             .changes()
             .panes
             .iter()
-            .any(|pane| self.rows.iter().any(|row| &row.pane == pane))
+            .any(|pane| self.list.rows.iter().any(|row| &row.pane == pane))
     }
 
     fn has_immediate_change(&self) -> bool {
@@ -1681,9 +1578,9 @@ impl Sidebar {
     /// true = exit the loop (popup jump hands off to native toggle)
     fn jump(&mut self) -> bool {
         let Some(target) = self
-            .visible
-            .get(self.sel.wrapping_sub(1))
-            .map(|&pane| self.visible_pane_id(pane).to_string())
+            .selection
+            .selected(&self.list)
+            .map(|pane| self.list.pane_id(pane).to_owned())
         else {
             return false;
         };
@@ -1898,9 +1795,9 @@ mod tests {
             settings,
         );
         assert!(sb.scan_tick(true, &Changes::default()).is_ok());
-        let row = (1..=sb.visible.len())
+        let row = (1..=sb.list.visible.len())
             .rev()
-            .find(|&i| sb.visible_pane_id(sb.visible[i - 1]) == "%1")
+            .find(|&i| sb.list.pane_id(sb.list.visible[i - 1]) == "%1")
             .unwrap();
         sb.dispatch_key(Key::Select(row));
         assert!(log.borrow().is_empty(), "a click only selects");
@@ -1936,9 +1833,9 @@ mod tests {
                 settings,
             );
             assert!(sb.scan_tick(true, &Changes::default()).is_ok());
-            let row = (1..=sb.visible.len())
+            let row = (1..=sb.list.visible.len())
                 .rev()
-                .find(|&i| sb.visible_pane_id(sb.visible[i - 1]) == "%2")
+                .find(|&i| sb.list.pane_id(sb.list.visible[i - 1]) == "%2")
                 .unwrap();
             sb.dispatch_key(Key::Select(row));
             // Rex keys arrive as terminal input, naming no client

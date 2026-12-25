@@ -1,6 +1,6 @@
 //! Default-on auto-update: prepare a newer stable release in the background,
 //! switch to it on the next fresh start, which an open split view makes by
-//! restarting itself. See docs/plans/2026-10-07-default-on-auto-update.md.
+//! restarting itself. See docs/plans/archive/2026-10-07-ax-181-default-on-auto-update.md.
 //!
 //! Lock order: server lifecycle lock → install.lock → prepare.lock → state.lock.
 //! Preparation never takes install.lock, so it never waits on a runtime.
@@ -196,7 +196,7 @@ pub(crate) fn lease(plugin_dir: &Path) -> Result<Option<Lock>, LeaseError> {
     }
     let lease = install_lock(plugin_dir, libc::LOCK_SH, Duration::from_secs(30))
         .map_err(|()| LeaseError::Busy)?;
-    if !release::engine_matches(&release::engine_path(plugin_dir), &running_release()) {
+    if !release::engine_matches(&release::engine_path(plugin_dir), release::CURRENT_TAG) {
         return Err(LeaseError::Updated);
     }
     Ok(lease)
@@ -1095,10 +1095,6 @@ pub(crate) fn restart_installed(plugin_dir: &Path, entry: Entry) -> i32 {
     1
 }
 
-fn running_release() -> String {
-    format!("v{}", env!("CARGO_PKG_VERSION"))
-}
-
 /// The common launch gate. A fresh start (no runtime holds a lease) recovers
 /// an interrupted activation, then activates a package prepared earlier and
 /// re-enters the target; anything else leaves the update pending.
@@ -1131,7 +1127,7 @@ pub(crate) fn gate(plugin_dir: &Path, entry: Entry) -> Gate {
     // previous release's own entry point instead of continuing as the target.
     if dir.join("transaction").exists()
         && recover(plugin_dir, &dir, true)
-        && release::manifest_tag(plugin_dir).is_some_and(|tag| tag != running_release())
+        && release::manifest_tag(plugin_dir).is_some_and(|tag| tag != release::CURRENT_TAG)
     {
         drop(lock);
         return Gate::Exit(restart_installed(plugin_dir, entry));
@@ -1266,7 +1262,11 @@ pub(crate) fn pause(plugin_dir: &Path) -> Result<Option<Pause>, String> {
     let unusable = |error: crate::app_config::ConfigError| {
         format!("cannot pause auto-update ({error}); fix config.toml and retry")
     };
-    let (path, existed, source) = crate::app_config::document().map_err(unusable)?;
+    let crate::app_config::Document {
+        path,
+        existed,
+        source,
+    } = crate::app_config::document().map_err(unusable)?;
     let file = crate::app_config::parse(&source).map_err(unusable)?;
     if file.behavior.and_then(|behavior| behavior.auto_update) == Some(false) {
         return Ok(None);

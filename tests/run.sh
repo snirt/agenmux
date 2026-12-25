@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Shell/integration checks; Rust fixture detection is owned by tests/parity.rs.
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
-. "$DIR/tests/helpers/poll.sh"
+. "$DIR/tests/sh/helpers/poll.sh"
 fail=0
 # Never let a developer's application file affect isolated harness fixtures.
 config_home="$(mktemp -d)"
@@ -24,22 +24,22 @@ else
   }
 fi
 
-if "$DIR/tests/no-stale-runtime-refs.sh"; then
+if "$DIR/tests/sh/no-stale-runtime-refs.sh"; then
   echo "ok   no-stale-runtime-references"
 else
   fail=1
 fi
-if "$DIR/tests/no-stale-runtime-refs-self-test.sh"; then
+if "$DIR/tests/sh/no-stale-runtime-refs-self-test.sh"; then
   echo "ok   no-stale-runtime-reference-gate"
 else
   fail=1
 fi
-if "$DIR/tests/mux-boundary.sh"; then
+if "$DIR/tests/sh/mux-boundary.sh"; then
   echo "ok   multiplexers-behind-the-seam"
 else
   fail=1
 fi
-if "$DIR/tests/mux-boundary-self-test.sh"; then
+if "$DIR/tests/sh/mux-boundary-self-test.sh"; then
   echo "ok   multiplexer-seam-gate"
 else
   fail=1
@@ -48,24 +48,24 @@ lua="$(command -v lua || command -v lua5.4 || true)"
 if [ -z "$lua" ]; then
   echo "FAIL rex-lua-layout-policy: lua is not installed"
   fail=1
-elif (cd "$DIR" && "$lua" tests/rex-layout.lua); then
+elif (cd "$DIR" && "$lua" tests/rex/layout.lua); then
   echo "ok   rex-lua-layout-policy"
 else
   fail=1
 fi
-if ! "$DIR/tests/make-release.sh"; then
+if ! "$DIR/tests/sh/make-release.sh"; then
   fail=1
 fi
-if ! "$DIR/tests/release-preparation.sh"; then
+if ! "$DIR/tests/sh/release-preparation.sh"; then
   fail=1
 fi
-if ! "$DIR/tests/stale-dev-bin-recovery.sh"; then
+if ! "$DIR/tests/sh/stale-dev-bin-recovery.sh"; then
   fail=1
 fi
-if ! "$DIR/tests/install-script.sh"; then
+if ! "$DIR/tests/sh/install-script.sh"; then
   fail=1
 fi
-if ! "$DIR/tests/pi-subject.sh"; then
+if ! "$DIR/tests/sh/pi-subject.sh"; then
   fail=1
 fi
 
@@ -775,7 +775,9 @@ if [ "$fail" -eq 0 ] && command -v tmux >/dev/null && [ -x "$BIN" ]; then
   # (auto-install test side effect) which lacks the mirror/daemon commands.
   BIN_ABS="$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")"
   tmp="$(mktemp -d)"
-  T="tmux -S $tmp/sock -f /dev/null"
+  # Match the runtime's -u. In the C locale tmux replaces tab delimiters
+  # with underscores, merging the pane id and title into a single field.
+  T="tmux -u -S $tmp/sock -f /dev/null"
   mkdir -p "$tmp/bin"
   printf '#!/bin/sh\nwhile :; do sleep 10; done\n' >"$tmp/claude"
   chmod +x "$tmp/claude"
@@ -924,7 +926,7 @@ if [ "$fail" -eq 0 ] && command -v tmux >/dev/null && [ -x "$BIN" ]; then
   # call reaps its frozen sidebars and ownership instead of leaving them on.
   BIN_ABS="$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")"
   tmp="$(mktemp -d)"
-  T="tmux -S $tmp/sock -f /dev/null"
+  T="tmux -u -S $tmp/sock -f /dev/null"
   mkdir -p "$tmp/bin"
   printf '#!/bin/sh\nexec %s -S %s "$@"\n' "$(command -v tmux)" "$tmp/sock" \
     >"$tmp/bin/tmux"
@@ -967,7 +969,7 @@ if [ "$fail" -eq 0 ] && command -v tmux >/dev/null && [ -x "$BIN" ]; then
   # through the daemon FIFO.
   BIN_ABS="$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")"
   tmp="$(mktemp -d)"
-  T="tmux -S $tmp/sock -f /dev/null"
+  T="tmux -u -S $tmp/sock -f /dev/null"
   mkdir -p "$tmp/bin"
   printf '#!/bin/sh\nexec %s -S %s "$@"\n' "$(command -v tmux)" "$tmp/sock" \
     >"$tmp/bin/tmux"
@@ -1039,15 +1041,15 @@ if [ "$fail" -eq 0 ] && [ "$(uname -s)" = Darwin ] &&
   rm -rf "$tmp"
 fi
 if [ "$fail" -eq 0 ]; then
-  AGENMUX_BIN="$BIN" bash "$DIR/tests/polling.sh" || fail=1
+  AGENMUX_BIN="$BIN" bash "$DIR/tests/sh/polling.sh" || fail=1
 fi
 if [ "$fail" -eq 0 ]; then
-  AGENMUX_BIN="$BIN" bash "$DIR/tests/navigation.sh" || fail=1
+  AGENMUX_BIN="$BIN" bash "$DIR/tests/sh/navigation.sh" || fail=1
 fi
 if [ "$fail" -eq 0 ]; then
-  AGENMUX_BIN="$BIN" bash "$DIR/tests/daemon-orphan.sh" || fail=1
+  AGENMUX_BIN="$BIN" bash "$DIR/tests/sh/daemon-orphan.sh" || fail=1
 fi
 if [ "$fail" -eq 0 ]; then
-  AGENMUX_BIN="$BIN" bash "$DIR/tests/daemon-stall.sh" || fail=1
+  AGENMUX_BIN="$BIN" bash "$DIR/tests/sh/daemon-stall.sh" || fail=1
 fi
 exit $fail

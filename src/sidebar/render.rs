@@ -1,11 +1,12 @@
 use crate::app_config::{Action, Color, Ink, Keymap, Palette};
 use crate::input::term_size;
 use std::io::Write;
-use unicode_width::UnicodeWidthStr;
 
-use super::overlay::{current_tag, Overlay};
-use super::ui::{bar, TopBar};
+use super::animation::{branch_state, Activity, RowAnimation};
+use super::overlay::Overlay;
+use super::ui::{bar, cell_width, next_unit, TopBar};
 use super::{Sidebar, VisiblePane, E};
+use crate::release::CURRENT_TAG;
 
 #[cfg(test)]
 const SPIN: [char; 8] = crate::app_config::Glyphs::Rich.set().spinner;
@@ -132,27 +133,6 @@ pub(super) fn cursor_mark(
     format!("{fg}❯{E}[0m ")
 }
 
-/// Terminal cells one text unit occupies: 0 for combining marks and other
-/// zero-width code points, 2 for East Asian wide characters and emoji, 1
-/// otherwise. A unit is one character, or a character followed by U+FE0F:
-/// tmux draws such an emoji presentation sequence in two cells even when the
-/// base character is narrow on its own.
-pub(super) fn cell_width(unit: &str) -> usize {
-    if unit.ends_with('\u{FE0F}') && unit.chars().count() == 2 {
-        return 2;
-    }
-    unit.width()
-}
-
-/// Take the next text unit: the character plus a directly following U+FE0F.
-fn next_unit(c: char, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
-    let mut unit = String::from(c);
-    if let Some(selector) = chars.next_if_eq(&'\u{FE0F}') {
-        unit.push(selector);
-    }
-    unit
-}
-
 /// Visible-width clip of one styled line, padded to exactly `width` cells.
 /// Escape sequences pass through; a truncated line ends in `…`.
 pub(super) fn clip_width(line: &str, width: usize) -> String {
@@ -260,8 +240,6 @@ pub(super) fn clip_frame(frame: &str, cols: usize, cap: usize) -> String {
     out
 }
 
-const SHINE_RADIUS: f32 = 6.0;
-
 pub(super) struct AnimationFrame {
     size: (usize, usize),
     chrome: String,
@@ -285,178 +263,6 @@ impl PaintedRow {
             let _ = write!(frame, "{E}[{}G{E}[2m{thumb}{E}[0m", left + cols - 1);
         }
     }
-}
-
-#[derive(Clone, Copy)]
-enum RowAnimation {
-    Shine(usize),
-    FinishedPulse(usize),
-}
-
-impl RowAnimation {
-    fn for_state(state: &str, from: usize) -> Option<Self> {
-        match state {
-            "working" => Some(Self::Shine(from)),
-            "done" => Some(Self::FinishedPulse(from)),
-            _ => None,
-        }
-    }
-
-    fn apply(self, line: &str, effects: &TextEffects) -> Option<String> {
-        let colors = effects.colors.as_ref()?;
-        match self {
-            Self::Shine(from) => effects
-                .center
-                .map(|center| shine_text(line, center, from, colors)),
-            Self::FinishedPulse(from) => (effects.finished_strength > 0.0).then(|| {
-                tint_text(line, from, |_, style| {
-                    colors.blend(style, effects.finished_strength)
-                })
-            }),
-        }
-    }
-}
-
-struct TextEffects {
-    center: Option<f32>,
-    finished_strength: f32,
-    colors: Option<AnimationColors>,
-}
-
-struct AnimationColors {
-    text: [u8; 3],
-    muted: [u8; 3],
-    muted_style: String,
-    contrast: u8,
-}
-
-const SHINE_STRENGTH: f32 = 0.68;
-const FINISHED_STRENGTH: f32 = 0.55;
-
-impl TextEffects {
-    fn new(sb: &Sidebar, cols: usize) -> Self {
-        let animate = sb.settings.settings.text_animations();
-        let center = animate
-            .then(|| shine_center(sb.text_animation_step, cols))
-            .flatten();
-        let finished_strength = if animate {
-            f32::from(sb.finished_fade) / f32::from(u8::MAX) * FINISHED_STRENGTH
-        } else {
-            0.0
-        };
-        let colors = (center.is_some() || finished_strength > 0.0).then(|| {
-            let light =
-                sb.settings.settings.theme.base == Some(crate::app_config::ThemeBase::Light);
-            AnimationColors::new(&sb.palette, light)
-        });
-        Self {
-            center,
-            finished_strength,
-            colors,
-        }
-    }
-}
-
-impl AnimationColors {
-    fn new(palette: &Palette, light: bool) -> Self {
-        let light = palette.pane_bg.rgb().map_or(light, |[r, g, b]| {
-            (u32::from(r) * 2126 + u32::from(g) * 7152 + u32::from(b) * 722) >= 1_280_000
-        });
-        let inherited = if light { 32 } else { 205 };
-        Self {
-            text: palette.text_fg.rgb().unwrap_or([inherited; 3]),
-            muted: palette.muted_fg.rgb().unwrap_or([inherited; 3]),
-            muted_style: palette.muted_fg.fg(""),
-            contrast: if light { u8::MIN } else { u8::MAX },
-        }
-    }
-
-    fn blend(&self, style: &str, strength: f32) -> Option<[u8; 3]> {
-        let base = if !self.muted_style.is_empty() && style.contains(&self.muted_style) {
-            self.muted
-        } else {
-            self.text
-        };
-        let tinted = base.map(|channel| {
-            let delta = f32::from(self.contrast) - f32::from(channel);
-            (f32::from(channel) + delta * strength).round() as u8
-        });
-        (tinted != base).then_some(tinted)
-    }
-}
-
-fn shine_center(step: u32, cols: usize) -> Option<f32> {
-    (1..=super::TEXT_ANIMATION_ACTIVE_STEPS)
-        .contains(&step)
-        .then(|| {
-            let progress = (step - 1) as f32 / (super::TEXT_ANIMATION_ACTIVE_STEPS - 1) as f32;
-            progress * (cols.saturating_sub(1) as f32 + 2.0 * SHINE_RADIUS) - SHINE_RADIUS
-        })
-}
-
-/// Apply the moving highlight to glyphs while retaining the row's foreground styles.
-fn shine_text(line: &str, center: f32, shine_from: usize, colors: &AnimationColors) -> String {
-    tint_text(line, shine_from, |col, style| {
-        let distance = (col as f32 - center).abs();
-        let strength = (1.0 - (distance - 0.5).max(0.0) / (SHINE_RADIUS - 0.5)).max(0.0);
-        let eased = strength * strength * (3.0 - 2.0 * strength);
-        colors.blend(style, eased * SHINE_STRENGTH)
-    })
-}
-
-fn tint_text(line: &str, from: usize, shade_at: impl Fn(usize, &str) -> Option<[u8; 3]>) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(line.len());
-    let mut original_style = String::new();
-    let mut chars = line.chars().peekable();
-    let mut col: usize = 0;
-    let mut previous: Option<[u8; 3]> = None;
-    while let Some(c) = chars.next() {
-        if c == '\n' {
-            out.push(c);
-            out.extend(chars);
-            break;
-        }
-        if c == '\x1b' && chars.next_if_eq(&'[').is_some() {
-            let start = out.len();
-            out.push_str(E);
-            out.push('[');
-            for parameter in chars.by_ref() {
-                out.push(parameter);
-                if ('@'..='~').contains(&parameter) {
-                    break;
-                }
-            }
-            let style = &out[start..];
-            if style == "\x1b[0m" {
-                original_style.clear();
-                previous = None;
-            } else {
-                original_style.push_str(style);
-                if let Some([r, g, b]) = previous {
-                    let _ = write!(out, "{E}[38;2;{r};{g};{b}m");
-                }
-            }
-            continue;
-        }
-        let unit = next_unit(c, &mut chars);
-        let width = cell_width(&unit);
-        if width > 0 && col >= from && unit != " " {
-            let color = shade_at(col, &original_style);
-            if color != previous {
-                if let Some([r, g, b]) = color {
-                    let _ = write!(out, "{E}[38;2;{r};{g};{b}m");
-                } else {
-                    out.push_str("\x1b[0m");
-                    out.push_str(&original_style);
-                }
-                previous = color;
-            }
-        }
-        out.push_str(&unit);
-        col += width;
-    }
-    out
 }
 
 fn framed_size(cols: usize, height: usize) -> Option<(usize, usize)> {
@@ -615,7 +421,7 @@ pub(super) fn app_title() -> String {
             option_env!("AGENMUX_BUILD_TIMESTAMP").unwrap_or("unknown")
         )
     } else {
-        format!("agenmux {}", current_tag())
+        format!("agenmux {CURRENT_TAG}")
     }
 }
 
@@ -725,32 +531,9 @@ impl Sidebar {
         }
     }
 
-    /// Animation phase: frozen at the first frame when animation is off, so
-    /// blinking states stay lit and the spinner stands still.
-    fn phase(&self) -> u32 {
-        if self.settings.settings.animate {
-            self.tick
-        } else {
-            0
-        }
-    }
-
-    /// Blinking states show on two ticks, then off for two.
-    fn blink_on(&self) -> bool {
-        (self.phase() / 2).is_multiple_of(2)
-    }
-
     fn dot(&self, state: &str) -> String {
-        let fg = self.palette.state_fg(state).fg("");
-        let glyphs = self.settings.settings.glyphs;
-        let glyph = match state {
-            "blocked" | "done" if !self.blink_on() => return " ".into(),
-            "working" if self.settings.settings.animate => {
-                glyphs.set().spinner[(self.phase() % 8) as usize]
-            }
-            _ => glyphs.state(state),
-        };
-        format!("{fg}{glyph}{E}[0m")
+        self.animation
+            .dot(&self.settings.settings, &self.palette, state)
     }
 
     fn fit_frame(
@@ -773,7 +556,7 @@ impl Sidebar {
         let frame = if framed.is_some() {
             let color = pane_frame_color(
                 &self.palette,
-                self.plugin_selected,
+                self.list.plugin_selected,
                 self.tmux_active_border_fg,
             );
             frame_pane(frame, cols, height, &color)
@@ -842,7 +625,9 @@ impl Sidebar {
             return false;
         }
         let (cols, left) = self.patch_columns(size);
-        let effects = TextEffects::new(self, cols);
+        let effects = self
+            .animation
+            .effects(&self.settings.settings, &self.palette, cols);
         let mut frame = String::new();
         for row in &mut self.animation_frame.as_mut().unwrap().rows {
             let Some(animation) = row.animation else {
@@ -901,7 +686,7 @@ impl Sidebar {
         usize,
     ) {
         let mut counts = std::collections::HashMap::new();
-        for pane in &self.panes {
+        for pane in &self.list.panes {
             *counts
                 .entry((pane.session_id.as_str(), pane.window_id.as_str()))
                 .or_insert(0usize) += 1;
@@ -909,7 +694,7 @@ impl Sidebar {
         let window_icon = self.palette.done_fg.fg("");
         let plain = self.settings.settings.glyphs == crate::app_config::Glyphs::Plain;
         let window_glyph = if plain { "▢" } else { "\u{eb7f}" };
-        let marked = self.marked_set();
+        let marked = self.selection.marked_set(&self.list);
         let selected_bg = self.palette.selected_bg.bg();
         let mut lines = Vec::new();
         let (mut sel_top, mut sel_bot) = (0usize, 0usize);
@@ -918,28 +703,23 @@ impl Sidebar {
         // it blinks by alternating with the accent rather than vanishing.
         let branch = |id: &str, in_branch: &dyn Fn(&crate::scan::PaneMeta) -> bool| {
             if !self.branch_collapsed(id) {
-                return format!("{accent}▼");
+                return (format!("{accent}▼"), None);
             }
-            let urgent = self
-                .panes
-                .iter()
-                .filter(|pane| in_branch(pane))
-                .filter_map(|pane| pane.agent_index.and_then(|i| self.rows.get(i)))
-                .map(|row| row.state.as_str())
-                .max_by_key(|state| match *state {
-                    "blocked" => 3,
-                    "done" => 2,
-                    "working" => 1,
-                    _ => 0,
-                })
-                .filter(|state| *state != "idle");
-            let on = self.blink_on();
-            match urgent {
-                Some(state) if on => {
+            let urgent = branch_state(
+                self.list
+                    .panes
+                    .iter()
+                    .filter(|pane| in_branch(pane))
+                    .filter_map(|pane| pane.agent_index.and_then(|i| self.list.rows.get(i)))
+                    .map(|row| row.state.as_str()),
+            );
+            let marker = match urgent {
+                Some(state) if self.animation.blink_on(&self.settings.settings) => {
                     format!("{}▶{accent}", self.palette.state_fg(state).fg("1"))
                 }
                 _ => format!("{accent}▶"),
-            }
+            };
+            (marker, urgent.map(|_| RowAnimation::Indicator))
         };
         // Rename edits the record's own name field; create grows the tree by
         // one placeholder row whose name the user is typing.
@@ -976,23 +756,29 @@ impl Sidebar {
             }
             width
         };
-        for (ordinal, visible) in self.visible.iter().copied().enumerate() {
+        for (ordinal, visible) in self.list.visible.iter().copied().enumerate() {
             let selected = Some(ordinal) == cursor;
-            let is_marked = marked.contains(self.visible_id(visible));
-            let (pane_i, header) = match visible {
+            let is_marked = marked.contains(self.list.record_id(visible));
+            let (pane_i, header, indicator) = match visible {
                 VisiblePane::Agent(_) => continue,
                 VisiblePane::Session(i) => {
-                    let pane = &self.panes[i];
-                    let marker = branch(&pane.session_id, &|p| p.session_id == pane.session_id);
+                    let pane = &self.list.panes[i];
+                    let (marker, indicator) =
+                        branch(&pane.session_id, &|p| p.session_id == pane.session_id);
                     let name: String = match renaming.filter(|_| selected) {
                         Some(edit) => edit.display_clipped("▏", cols.saturating_sub(4)),
                         None => pane.session_name.chars().take(cols).collect(),
                     };
-                    (i, format!("{}{marker} {name}{E}[0m", header_mark(selected)))
+                    (
+                        i,
+                        format!("{}{marker} {name}{E}[0m", header_mark(selected)),
+                        indicator,
+                    )
                 }
                 VisiblePane::Window(i) => {
-                    let pane = &self.panes[i];
-                    let marker = branch(&pane.window_id, &|p| p.window_id == pane.window_id);
+                    let pane = &self.list.panes[i];
+                    let (marker, indicator) =
+                        branch(&pane.window_id, &|p| p.window_id == pane.window_id);
                     let name = match renaming.filter(|_| selected) {
                         Some(edit) => edit.display_clipped("▏", cols.saturating_sub(6)),
                         None => pane.window_name.clone(),
@@ -1000,11 +786,12 @@ impl Sidebar {
                     (
                         i,
                         format!("  {}{marker} {name}{E}[0m", header_mark(selected)),
+                        indicator,
                     )
                 }
-                VisiblePane::Inventory(i) => (i, String::new()),
+                VisiblePane::Inventory(i) => (i, String::new(), None),
             };
-            let pane = &self.panes[pane_i];
+            let pane = &self.list.panes[pane_i];
             if !header.is_empty() {
                 let row_bg = if selected {
                     self.palette.pane_bg.bg()
@@ -1022,7 +809,7 @@ impl Sidebar {
                     pane.pane.clone(),
                     ordinal + 1,
                     if selected { 2 } else { 3 },
-                    None,
+                    indicator,
                 ));
                 if selected {
                     sel_bot = lines.len() - 1;
@@ -1042,7 +829,7 @@ impl Sidebar {
             let agent = self.visible_agent_row(VisiblePane::Inventory(pane_i));
             let state = agent.map_or("idle", |row| row.state.as_str());
             let mark = if agent.is_some() {
-                cursor_mark(&self.palette, selected, self.plugin_selected, state)
+                cursor_mark(&self.palette, selected, self.list.plugin_selected, state)
             } else {
                 header_mark(selected)
             };
@@ -1091,7 +878,7 @@ impl Sidebar {
             };
             let row = format!("{lead}{field}");
             let row_bg = match (agent, selected) {
-                (Some(_), true) => self.palette.state_bg(state, self.plugin_selected),
+                (Some(_), true) => self.palette.state_bg(state, self.list.plugin_selected),
                 (None, true) => self.palette.pane_bg.bg(),
                 _ if is_marked => selected_bg.clone(),
                 _ => String::new(),
@@ -1101,9 +888,13 @@ impl Sidebar {
                 pane.pane.clone(),
                 ordinal + 1,
                 u8::from(selected),
-                edit.is_none()
-                    .then(|| RowAnimation::for_state(state, base.len() + 2 + prefix.len() + 2))
-                    .flatten(),
+                RowAnimation::for_state(state, base.len() + 2 + prefix.len() + 2).map(|effect| {
+                    if edit.is_some() {
+                        RowAnimation::Indicator
+                    } else {
+                        effect
+                    }
+                }),
             ));
             if let Some(row) = agent.filter(|row| !row.title.is_empty()) {
                 let title_prefix = if expanded { "        " } else { "      " };
@@ -1179,8 +970,7 @@ impl Sidebar {
     }
 
     fn render_list_or_overlay(&mut self, force: bool, previous: Option<&AnimationFrame>) {
-        self.animated_text_visible = false;
-        self.finished_visible = false;
+        self.activity = Activity::default();
         let size @ (cols, height) = self.outer_size();
         let (frame, rows) = self.render_view(size, true);
         if !force && previous.is_some_and(|previous| self.patch_status_rows(previous)) {
@@ -1235,7 +1025,11 @@ impl Sidebar {
         let (cols, trows) = inner;
 
         let muted = self.palette.muted_fg.fg("");
-        let top_bar = TopBar::new(&self.palette, self.plugin_selected, self.header_inherited);
+        let top_bar = TopBar::new(
+            &self.palette,
+            self.list.plugin_selected,
+            self.header_inherited,
+        );
         let header_fg = top_bar.foreground("");
         let header_bg = top_bar.background();
         let accent = self.palette.accent_fg.fg("1");
@@ -1256,13 +1050,13 @@ impl Sidebar {
         let filtering = self.attention_filter || !self.search.query.trim().is_empty();
         let count = if filtering {
             let total = if self.settings.settings.show_all_panes {
-                self.panes.len()
+                self.list.panes.len()
             } else {
-                self.rows.len()
+                self.list.rows.len()
             };
             format!(
                 " {}/{}",
-                self.visible.iter().filter(|row| row.is_pane()).count(),
+                self.list.visible.iter().filter(|row| row.is_pane()).count(),
                 total
             )
         } else {
@@ -1321,9 +1115,9 @@ impl Sidebar {
             }
         }
         let default_hint = join(&default_hints);
-        let marked = self.marked_ids().len();
-        let selection_hint = (marked > 0 || self.range_anchor.is_some()).then(|| {
-            let range = if self.range_anchor.is_some() {
+        let marked = self.selection.marked_ids(&self.list).len();
+        let selection_hint = (marked > 0 || self.selection.ranging()).then(|| {
+            let range = if self.selection.ranging() {
                 "-- RANGE -- "
             } else {
                 ""
@@ -1426,21 +1220,21 @@ impl Sidebar {
         );
         let header_end = frame.len();
         let mut painted_rows = Vec::new();
-        let mut can_patch = primary && self.animating() && cols > 0;
+        let mut can_patch = false;
         let mut vis = String::new();
-        let cursor = self.cursor_row();
+        let cursor = self.selection.cursor_row(&self.list);
         let inventory_mode = self.settings.settings.show_all_panes;
-        if inventory_mode && self.panes.is_empty() {
+        if inventory_mode && self.list.panes.is_empty() {
             if space > 0 {
                 frame.push_str(&format!("{muted}no panes{E}[0m{E}[K\n"));
                 vis.push_str("-\n");
             }
-        } else if !inventory_mode && self.rows.is_empty() {
+        } else if !inventory_mode && self.list.rows.is_empty() {
             if space > 0 {
                 frame.push_str(&format!("{muted}no agents{E}[0m{E}[K\n"));
                 vis.push_str("-\n");
             }
-        } else if self.visible.is_empty() {
+        } else if self.list.visible.is_empty() {
             let reset = self.normal_keys[&Action::Reset]
                 .first()
                 .map(|c| format!(" · {} shows all", c.label(false)))
@@ -1457,13 +1251,13 @@ impl Sidebar {
                 (Vec::new(), 0usize, 0usize)
             };
             let mut session = "";
-            let marked = self.marked_set();
+            let marked = self.selection.marked_set(&self.list);
             if !inventory_mode {
-                for (n, visible) in self.visible.iter().copied().enumerate() {
+                for (n, visible) in self.list.visible.iter().copied().enumerate() {
                     let VisiblePane::Agent(row_i) = visible else {
                         continue;
                     };
-                    let r = &self.rows[row_i];
+                    let r = &self.list.rows[row_i];
                     let sess = r.loc.split(':').next().unwrap_or("");
                     if sess != session {
                         session = sess;
@@ -1482,7 +1276,8 @@ impl Sidebar {
                         sel_top = lines.len();
                     }
                     let selected = Some(n) == cursor;
-                    let mark = cursor_mark(&self.palette, selected, self.plugin_selected, &r.state);
+                    let mark =
+                        cursor_mark(&self.palette, selected, self.list.plugin_selected, &r.state);
                     let dot = self.dot(&r.state);
                     let win = r.loc.split_once(':').map(|x| x.1).unwrap_or("");
                     let mut rest = format!("{win} {}", r.cwd);
@@ -1493,7 +1288,7 @@ impl Sidebar {
                         rest = rest.chars().take(avail).collect();
                     }
                     let row_bg = if selected {
-                        self.palette.state_bg(&r.state, self.plugin_selected)
+                        self.palette.state_bg(&r.state, self.list.plugin_selected)
                     } else if marked.contains(r.pane.as_str()) {
                         self.palette.selected_bg.bg()
                     } else {
@@ -1569,17 +1364,17 @@ impl Sidebar {
                     self.palette.accent_fg.fg("1")
                 };
                 let merged = format!("{left}{E}[0m{style}{prompt}{E}[0m");
-                let bg = match self.visible.get(self.sel.wrapping_sub(1)) {
-                    Some(&row) if self.visible_agent_row(row).is_some() => self
+                let bg = match self.selection.selected(&self.list) {
+                    Some(row) if self.visible_agent_row(row).is_some() => self
                         .palette
-                        .state_bg(self.visible_state(row), self.plugin_selected),
+                        .state_bg(self.visible_state(row), self.list.plugin_selected),
                     _ => self.palette.pane_bg.bg(),
                 };
                 lines[sel_top].0 = format!(
                     "{}{E}[K\n",
                     bar(&merged, &bg, cols, half + prompt.chars().count())
                 );
-                lines[sel_top].4 = None;
+                lines[sel_top].4 = lines[sel_top].4.map(|_| RowAnimation::Indicator);
             }
             // cursor's session header gives context — drag it into view. An
             // inline prompt row (create placeholder, rename, confirm) is the
@@ -1631,13 +1426,19 @@ impl Sidebar {
             } else {
                 0
             };
-            let effects = TextEffects::new(self, cols);
-            for (row, (source, pane, index, selected, animation)) in
-                lines[scroll..end].iter().enumerate()
-            {
-                let animation = animation.filter(|_| self.settings.settings.text_animations());
-                self.animated_text_visible |= animation.is_some();
-                self.finished_visible |= matches!(animation, Some(RowAnimation::FinishedPulse(_)));
+            let viewport = &lines[scroll..end];
+            for effect in viewport.iter().filter_map(|line| line.4) {
+                self.activity.observe(effect);
+            }
+            can_patch = primary && cols > 0 && self.activity.animating(&self.settings.settings);
+            let effects = self
+                .animation
+                .effects(&self.settings.settings, &self.palette, cols);
+            for (row, (source, pane, index, selected, animation)) in viewport.iter().enumerate() {
+                let animation = animation.filter(|effect| {
+                    !matches!(effect, RowAnimation::Indicator)
+                        && self.settings.settings.text_animations()
+                });
                 let highlighted = animation.and_then(|animation| animation.apply(source, &effects));
                 let text = highlighted.as_ref().unwrap_or(source);
                 let scrollbar = overflow.then(|| {
@@ -1706,6 +1507,7 @@ mod tests {
     use crate::mux::tmux::Tmux;
     use crate::pane_writers::PaneWriters;
     use crate::scan::{PaneMeta, PaneRow};
+    use crate::sidebar::animation::Clock;
     use std::collections::HashMap;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -1858,7 +1660,7 @@ mod tests {
         });
         assert!(sb.settings.settings.show_frame);
         assert_eq!(sb.render_size(), (78, 38));
-        sb.rows = ["blocked", "working", "idle", "done"]
+        sb.list.rows = ["blocked", "working", "idle", "done"]
             .iter()
             .enumerate()
             .map(|(i, state)| {
@@ -1868,17 +1670,15 @@ mod tests {
                 r
             })
             .collect();
-        sb.visible = (0..4).map(VisiblePane::Agent).collect();
+        sb.list.visible = (0..4).map(VisiblePane::Agent).collect();
         let mut frames = String::new();
         for focused in [false, true] {
-            sb.plugin_selected = focused;
+            sb.list.plugin_selected = focused;
             for selected in 1..=4 {
-                sb.sel = selected;
-                sb.active = format!("%{selected}");
+                sb.select_index(selected);
+                sb.list.active = format!("%{selected}");
                 for (tick, text_animation_step) in [(0, 0), (2, 4), (7, 5)] {
-                    sb.tick = tick;
-                    sb.text_animation_step = text_animation_step;
-                    sb.finished_fade = super::super::finished_fade(tick, super::super::STATUS_TICK);
+                    sb.animation = Clock::frame(tick, text_animation_step, true);
                     sb.render(true);
                     frames.push_str(&format!(
                         "focus={focused} selected={selected} tick={tick}\n{}\nrows={}\n",
@@ -1908,12 +1708,6 @@ mod tests {
             "shine appears on the working item and its detail"
         );
         assert_eq!(peaks[0], peaks[1], "both lines share the same shine column");
-        let working_prefix = format!("{E}[33m❯{E}[0m {E}[33m⠹{E}[0m ");
-        let example = format!("{working_prefix}agent");
-        let colors = AnimationColors::new(&sb.palette, false);
-        let highlighted = shine_text(&example, 2.0, 4, &colors);
-        assert!(highlighted.starts_with(&working_prefix));
-        assert!(highlighted[working_prefix.len()..].contains("[38;2;"));
         let cached_rows: Vec<_> = sb
             .animation_frame
             .as_ref()
@@ -1933,10 +1727,8 @@ mod tests {
             cached_rows, painted_rows,
             "patches include the frame's top inset"
         );
-        sb.text_animation_step = 12;
-        sb.tick = 2;
-        sb.finished_fade = super::super::finished_fade(sb.tick, super::super::STATUS_TICK);
-        assert!(!sb.blink_on());
+        sb.animation = Clock::frame(2, 12, true);
+        assert!(!sb.animation.blink_on(&sb.settings.settings));
         sb.render(true);
         let pulse_rows: Vec<_> = sb
             .animation_frame
@@ -1954,86 +1746,41 @@ mod tests {
                 ansi.replace_all(&row.text, "")
             );
         }
-        let mut custom = sb.palette.clone();
-        custom.text_fg = Ink::Typed(Color::Rgb(80, 100, 120));
-        custom.muted_fg = Ink::Typed(Color::Rgb(100, 120, 140));
-        let effects = TextEffects {
-            center: Some(2.0),
-            finished_strength: FINISHED_STRENGTH,
-            colors: Some(AnimationColors::new(&custom, false)),
-        };
-        let icon_and_label = format!("{E}[32m⣿{E}[0m {E}[1m◆ codex{E}[0m");
-        let pulse = RowAnimation::FinishedPulse(2);
-        let label = pulse.apply(&icon_and_label, &effects).unwrap();
-        assert!(label.contains(&format!("{E}[38;2;176;185;194m◆ codex")));
-        assert!(label.starts_with(&format!("{E}[32m⣿")));
-        let detail = format!("{}task{E}[0m", custom.muted_fg.fg(""));
-        assert!(RowAnimation::FinishedPulse(0)
-            .apply(&detail, &effects)
-            .unwrap()
-            .contains(&format!("{E}[38;2;185;194;203mtask")));
-        let shine = RowAnimation::Shine(2);
-        assert!(shine
-            .apply(&icon_and_label, &effects)
-            .unwrap()
-            .contains(&format!("{E}[38;2;199;205;212m◆")));
-        assert!(RowAnimation::Shine(0)
-            .apply(&detail, &effects)
-            .unwrap()
-            .contains(&format!("{E}[38;2;205;212;218m")));
-        custom.pane_bg = Ink::Typed(Color::Indexed(255));
-        let light_colors = AnimationColors::new(&custom, false);
-        assert_eq!(
-            light_colors.blend("", FINISHED_STRENGTH),
-            Some([36, 45, 54])
-        );
-        assert_eq!(
-            light_colors.blend(&custom.muted_fg.fg(""), FINISHED_STRENGTH),
-            Some([45, 54, 63])
-        );
-        assert_eq!(light_colors.blend("", SHINE_STRENGTH), Some([26, 32, 38]));
-        let fade = |tick| super::super::finished_fade(tick, super::super::STATUS_TICK);
-        assert!(fade(0) < fade(1) && fade(1) < fade(2));
-        assert!(fade(2) > fade(3) && fade(3) > fade(4));
         sb.settings.settings.animate = false;
         sb.render(true);
         let steady_frame = sb.last_frame.clone();
-        sb.text_animation_step = 4;
-        sb.finished_fade = 50;
-        sb.tick = 5;
+        sb.animation = Clock::frame(5, 4, true);
         sb.render(true);
         assert_eq!(sb.last_frame, steady_frame);
-        assert!(sb.animation_frame.is_none() && !sb.animated_text_visible && !sb.animating());
+        assert!(sb.animation_frame.is_none() && !sb.activity.animating(&sb.settings.settings));
         sb.settings.settings.animate = true;
         // Text animations off on their own: rows stay steady and the text
         // timer stays idle, while the spinner and blink keep ticking.
         sb.settings.settings.animate_text = false;
-        sb.text_animation_step = 0;
-        sb.finished_fade = 0;
-        sb.tick = 0;
+        sb.animation = Clock::frame(1, 0, false);
         sb.render(true);
         let calm_text = sb.last_frame.clone();
-        assert!(!sb.animated_text_visible && !sb.finished_visible);
-        assert!(sb.animating(), "the spinner and blink still tick");
+        assert!(!sb.activity.animating_text(&sb.settings.settings));
+        assert!(
+            sb.activity.animating(&sb.settings.settings),
+            "the spinner and blink still tick"
+        );
         let strip = |text: String| ansi.replace_all(&text, "").to_string();
+        sb.animation = Clock::default();
         assert_eq!(strip(sb.dot("working")), SPIN[0].to_string());
-        sb.tick = 1;
+        sb.animation = Clock::frame(1, 0, false);
         assert_eq!(
             strip(sb.dot("working")),
             SPIN[1].to_string(),
             "the spinner turns"
         );
-        sb.tick = 2;
+        sb.animation = Clock::frame(2, 0, false);
         assert_eq!(strip(sb.dot("done")), " ", "done still blinks");
-        sb.tick = 0;
-        sb.text_animation_step = 4;
-        sb.finished_fade = 200;
+        sb.animation = Clock::frame(1, 4, true);
         sb.render(true);
         assert_eq!(sb.last_frame, calm_text, "no shine or pulse on row text");
         sb.settings.settings.animate_text = true;
-        sb.tick = 7;
-        sb.text_animation_step = 0;
-        sb.finished_fade = 0;
+        sb.animation = Clock::frame(7, 0, false);
         assert_animation_repaints(&mut sb);
         for mode in 0..7 {
             sb.search.query.clear();
@@ -2056,7 +1803,7 @@ mod tests {
                     })
                 }
                 5 => sb.search.query = "absent".into(),
-                _ => sb.rows.clear(),
+                _ => sb.list.rows.clear(),
             }
             sb.rebuild_visible(false);
             sb.render(true);
@@ -2074,7 +1821,7 @@ mod tests {
         sb.settings.settings.show_all_panes = true;
         sb.config_show_all = true; // keep the toggle's config baseline in sync
         sb.adopted_show_all_panes = true;
-        sb.rows = vec![PaneRow {
+        sb.list.rows = vec![PaneRow {
             pane: "%22".into(),
             loc: "work:2.2".into(),
             agent: "claude".into(),
@@ -2082,7 +1829,7 @@ mod tests {
             cwd: "repo".into(),
             title: "Implement sidebar tree".into(),
         }];
-        sb.panes = vec![
+        sb.list.panes = vec![
             pane("$1", "work", "@1", 1, "editor", "%11", 1, "nvim", None),
             pane("$1", "work", "@2", 2, "server", "%21", 1, "npm", None),
             pane("$1", "work", "@2", 2, "server", "%22", 2, "node", Some(0)),
@@ -2093,11 +1840,11 @@ mod tests {
         sb.search.editing = false;
         sb.overlay = None;
         sb.update = None;
-        sb.plugin_selected = true;
-        sb.sel = 5;
-        sb.active = "%22".into();
-        sb.active_session = "$1".into();
+        sb.list.plugin_selected = true;
+        sb.list.active = "%22".into();
+        sb.list.active_session = "$1".into();
         sb.rebuild_visible(false);
+        sb.select_index(5);
         sb.render(true);
         let selected_agent = sb
             .last_frame
@@ -2271,9 +2018,12 @@ mod tests {
         );
         // A pane inside the expanded window edits at its command position.
         let node_row = sb
+            .list
             .visible
             .iter()
-            .position(|row| matches!(row, VisiblePane::Inventory(i) if sb.panes[*i].pane == "%22"))
+            .position(
+                |row| matches!(row, VisiblePane::Inventory(i) if sb.list.panes[*i].pane == "%22"),
+            )
             .unwrap();
         sb.select_index(node_row + 1);
         rename(&mut sb, SequenceAction::RenamePane, "$1", "@2", "%22");
@@ -2291,7 +2041,7 @@ mod tests {
 
         // A pane in a split window shows its title when set, so a rename is
         // visible; the single-pane window keeps its window name.
-        sb.panes[1].pane_title = "renamed-pane".into();
+        sb.list.panes[1].pane_title = "renamed-pane".into();
         sb.rebuild_visible(false);
         sb.render(true);
         let npm_row = sb
@@ -2303,9 +2053,9 @@ mod tests {
             !npm_row.contains("npm"),
             "the titled pane replaces its command, not both: {npm_row}"
         );
-        sb.panes[1].pane_title.clear();
+        sb.list.panes[1].pane_title.clear();
 
-        sb.panes[3].command = "lazygit".into();
+        sb.list.panes[3].command = "lazygit".into();
         sb.render(true);
         let lazygit_pane = sb
             .last_frame
@@ -2317,7 +2067,7 @@ mod tests {
             "    \u{e702} shell",
             "a lazygit pane swaps its window glyph for the git icon"
         );
-        sb.panes[3].command = "zsh".into();
+        sb.list.panes[3].command = "zsh".into();
 
         // AGENT_ICON prefixes the agent name in both views and counts toward
         // row width; the tests above cover the icon-less name-only rows.
@@ -2368,8 +2118,7 @@ mod tests {
             "{plain}"
         );
         let dot = |sb: &Sidebar, state| ansi.replace_all(&sb.dot(state), "").to_string();
-        let tick = sb.tick;
-        sb.tick = 2; // the blink's off phase
+        let saved = std::mem::replace(&mut sb.animation, Clock::frame(2, 0, false));
         assert_eq!(dot(&sb, "blocked"), " ", "blocked blinks while animating");
         assert_eq!(dot(&sb, "working"), "-");
         sb.settings.settings.animate = false;
@@ -2384,9 +2133,12 @@ mod tests {
         sb.settings.settings.glyphs = Glyphs::Rich;
         assert_eq!(dot(&sb, "done"), "⣿", "done stays lit without blinking");
         assert_eq!(dot(&sb, "working"), "⣾", "the spinner stands still");
-        assert!(!sb.animating(), "no ticks without animation");
+        assert!(
+            !sb.activity.animating(&sb.settings.settings),
+            "no ticks without animation"
+        );
         sb.settings.settings.animate = true;
-        sb.tick = tick;
+        sb.animation = saved;
         for all_panes in [true, false] {
             sb.settings.settings.show_all_panes = all_panes;
             sb.rebuild_visible(false);
@@ -2449,9 +2201,9 @@ mod tests {
         // below changes the rows, and its fixture proves the rewrite.
         sb.render(true);
         std::fs::write(&sb.rows_file, "sentinel").unwrap();
-        sb.tick += 1;
+        let saved = std::mem::replace(&mut sb.animation, Clock::frame(1, 0, false));
         sb.render(true);
-        sb.tick -= 1;
+        sb.animation = saved;
         assert_eq!(std::fs::read_to_string(&sb.rows_file).unwrap(), "sentinel");
         sb.settings.settings.show_all_panes = true;
         sb.config_show_all = true;
@@ -2482,33 +2234,51 @@ mod tests {
                 sb.render(true);
                 ansi.replace_all(&sb.last_frame, "").to_string()
             };
-            assert_eq!(sb.visible.len(), 7, "headers are selectable rows");
+            assert_eq!(sb.list.visible.len(), 7, "headers are selectable rows");
             assert!(std::fs::read_to_string(&sb.rows_file)
                 .unwrap()
                 .contains("%21\t3\t2"));
             sb.select_index(1);
-            let open = sb.visible.len();
+            let open = sb.list.visible.len();
             sb.dispatch_key(Key::Select(3));
             sb.dispatch_key(Key::Select(3));
             assert_eq!(
-                (sb.sel, sb.visible.len()),
+                (
+                    sb.selection.cursor_row(&sb.list).unwrap() + 1,
+                    sb.list.visible.len()
+                ),
                 (3, open),
                 "clicks only select a header"
             );
             sb.dispatch_key(Key::Open(3));
-            assert!(sb.visible.len() < open, "a double click folds the header");
+            assert!(
+                sb.list.visible.len() < open,
+                "a double click folds the header"
+            );
             sb.dispatch_key(Key::Open(3));
-            assert_eq!((sb.sel, sb.visible.len()), (3, open), "and opens it again");
+            assert_eq!(
+                (
+                    sb.selection.cursor_row(&sb.list).unwrap() + 1,
+                    sb.list.visible.len()
+                ),
+                (3, open),
+                "and opens it again"
+            );
             sb.select_index(5);
             sb.dispatch_key(Key::Left);
-            assert_eq!(sb.sel, 3, "h on a pane steps out to its window header");
+            assert_eq!(
+                sb.selection.cursor_row(&sb.list).unwrap() + 1,
+                3,
+                "h on a pane steps out to its window header"
+            );
             sb.dispatch_key(Key::Left);
-            assert_eq!(sb.visible.len(), 5, "h on an open header collapses it");
+            assert_eq!(sb.list.visible.len(), 5, "h on an open header collapses it");
+            sb.render(true);
             assert!(
-                sb.animating(),
+                sb.activity.animating(&sb.settings.settings),
                 "a working agent under a collapsed header keeps ticks running"
             );
-            let tick = sb.tick;
+            let saved = std::mem::take(&mut sb.animation);
             let tinted = format!("{}▶", sb.palette.working_fg.fg("1"));
             let header_tinted = |sb: &Sidebar| {
                 sb.last_frame
@@ -2516,17 +2286,16 @@ mod tests {
                     .any(|line| line.contains(&tinted) && line.contains("server"))
             };
             // The tint blinks: on for two ticks, then the plain accent.
-            sb.tick = 0;
             let frame = plain(&mut sb);
             assert!(frame.contains("▶ server"), "{frame}");
             assert!(
                 header_tinted(&sb),
                 "a collapsed header tints ▶ with its hidden working agent"
             );
-            sb.tick = 2;
+            sb.animation = Clock::frame(2, 0, false);
             plain(&mut sb);
             assert!(!header_tinted(&sb), "the tint blinks off");
-            sb.tick = tick;
+            sb.animation = saved;
             assert!(
                 !frame
                     .lines()
@@ -2534,27 +2303,37 @@ mod tests {
                 "the tint adds no glyph to the header"
             );
             sb.dispatch_key(Key::Right);
-            assert_eq!(sb.visible.len(), 7);
+            assert_eq!(sb.list.visible.len(), 7);
             assert!(plain(&mut sb).contains("▼ server"));
             sb.dispatch_key(Key::Left);
             sb.dispatch_key(Key::Jump);
-            assert_eq!(sb.visible.len(), 7, "Enter/l on a header unfolds it");
+            assert_eq!(sb.list.visible.len(), 7, "Enter/l on a header unfolds it");
             sb.dispatch_key(Key::Jump);
             assert_eq!(
-                (sb.visible.len(), sb.sel),
+                (
+                    sb.list.visible.len(),
+                    sb.selection.cursor_row(&sb.list).unwrap() + 1
+                ),
                 (7, 3),
                 "Enter/l on an open header stays put instead of jumping"
             );
             sb.select_index(5);
             sb.dispatch_key(Key::ToggleBranch);
             assert_eq!(
-                (sb.visible.len(), sb.sel),
+                (
+                    sb.list.visible.len(),
+                    sb.selection.cursor_row(&sb.list).unwrap() + 1
+                ),
                 (5, 3),
                 "Space on a pane folds its branch and keeps the cursor on it"
             );
             sb.select_index(1);
             sb.dispatch_key(Key::ToggleBranch);
-            assert_eq!(sb.visible.len(), 3, "a collapsed session hides its windows");
+            assert_eq!(
+                sb.list.visible.len(),
+                3,
+                "a collapsed session hides its windows"
+            );
             assert!(plain(&mut sb).contains("▶ work"));
             sb.search.query = "npm".into();
             sb.rebuild_visible(false);
@@ -2564,11 +2343,15 @@ mod tests {
             );
             sb.search.query.clear();
             sb.rebuild_visible(false);
-            assert_eq!(sb.visible.len(), 3, "search leaves collapse state intact");
+            assert_eq!(
+                sb.list.visible.len(),
+                3,
+                "search leaves collapse state intact"
+            );
             sb.dispatch_key(Key::ExpandAll);
-            assert_eq!(sb.visible.len(), 7);
+            assert_eq!(sb.list.visible.len(), 7);
             sb.dispatch_key(Key::CollapseAll);
-            assert_eq!(sb.visible.len(), 2);
+            assert_eq!(sb.list.visible.len(), 2);
             sb.dispatch_key(Key::ExpandAll);
             sb.settings.settings.tmux_management_enabled = management;
             sb.rebuild_visible(false);
@@ -2613,7 +2396,7 @@ mod tests {
         sb.attention_filter = false;
         sb.rebuild_visible(false);
 
-        sb.panes.push(pane(
+        sb.list.panes.push(pane(
             "$2",
             "personal",
             "@4",
@@ -2625,26 +2408,35 @@ mod tests {
             Some(0),
         ));
         sb.rebuild_visible(false);
-        sb.plugin_selected = false;
-        sb.active_session = "$2".into();
+        sb.list.plugin_selected = false;
+        sb.list.active_session = "$2".into();
         assert_eq!(
-            sb.cursor_row(),
+            sb.selection.cursor_row(&sb.list),
             Some(7),
             "active linked pane prefers active session"
         );
+        sb.list.plugin_selected = true;
         sb.select_index(8);
-        assert_eq!(sb.sel_occurrence.as_ref().unwrap().session_id, "$2");
-        sb.panes.retain(|pane| pane.window_id != "@4");
+        assert_eq!(sb.selection.target(&sb.list).unwrap().1.session_id, "$2");
+        sb.list.panes.retain(|pane| pane.window_id != "@4");
         sb.rebuild_visible(false);
-        assert_eq!(sb.sel, 5, "selection falls back to the physical pane");
-        assert_eq!(sb.sel_occurrence.as_ref().unwrap().session_id, "$1");
-        sb.panes.retain(|pane| pane.pane != "%22");
+        assert_eq!(
+            sb.selection.cursor_row(&sb.list).unwrap() + 1,
+            5,
+            "selection falls back to the physical pane"
+        );
+        assert_eq!(sb.selection.target(&sb.list).unwrap().1.session_id, "$1");
+        sb.list.panes.retain(|pane| pane.pane != "%22");
         sb.rebuild_visible(false);
-        assert_eq!(sb.sel, 5, "selection keeps the nearest valid ordinal");
-        assert_eq!(sb.sel_pane, "%31");
+        assert_eq!(
+            sb.selection.cursor_row(&sb.list).unwrap() + 1,
+            5,
+            "selection keeps the nearest valid ordinal"
+        );
+        assert_eq!(sb.selection.cursor_id(&sb.list), Some("%31"));
 
-        sb.plugin_selected = true;
-        sb.panes.clear();
+        sb.list.plugin_selected = true;
+        sb.list.panes.clear();
         sb.rebuild_visible(false);
         sb.render(true);
         frames.push_str(&format!(
@@ -2700,7 +2492,7 @@ mod tests {
             settings,
         );
         sb.update = None;
-        sb.plugin_selected = true;
+        sb.list.plugin_selected = true;
         for (i, (state, name)) in [
             ("blocked", "中文資料庫同步服務"),
             ("working", "👩‍💻🧪テストランナー"),
@@ -2711,7 +2503,7 @@ mod tests {
         .enumerate()
         {
             let id = format!("%{}", i + 1);
-            sb.panes.push(pane(
+            sb.list.panes.push(pane(
                 "$1",
                 "demo",
                 "@1",
@@ -2726,7 +2518,7 @@ mod tests {
             agent.loc = format!("demo:1.{}", i + 1);
             agent.state = state.into();
             agent.cwd = name.into();
-            sb.rows.push(agent);
+            sb.list.rows.push(agent);
         }
         sb.rebuild_visible(false);
         sb.select_index(1);
@@ -2734,7 +2526,7 @@ mod tests {
         sb.select_index(3);
         sb.dispatch_key(Key::Mark);
         sb.select_index(2);
-        assert_eq!(sb.marked_ids(), ["%1", "%3"]);
+        assert_eq!(sb.selection.marked_ids(&sb.list), ["%1", "%3"]);
 
         let mut frames = Vec::new();
         for (cols, height) in [(30, 24), (20, 10), (10, 3)] {
@@ -2787,27 +2579,27 @@ mod tests {
         writers.reconcile([(pane.pane.clone(), pane.h)]);
         assert!(writers.measure(std::slice::from_ref(&pane)));
 
-        sb.tick = 0;
+        sb.animation = Clock::default();
         sb.render(true);
         assert!(read_frame().contains("\x1b[2;2H"));
         let rows_map = std::fs::read(&sb.rows_file).unwrap();
 
-        sb.tick = 1;
+        sb.animation = Clock::frame(1, 0, false);
         sb.render_status_tick();
         let spinner = read_frame();
         assert!(spinner.contains(SPIN[1]));
         assert_eq!(spinner.matches('H').count(), 1, "only the spinner row");
         assert!(!spinner.contains("\x1b[2;2H"));
 
-        sb.text_animation_step = 5;
+        sb.animation = Clock::frame(1, 5, false);
         assert!(sb.render_animated_rows());
         let shine = read_frame();
         assert!(shine.contains("[38;2;"));
         assert_eq!(shine.matches('H').count(), 2, "working row and detail");
-        sb.text_animation_step = 13;
+        sb.animation = Clock::frame(1, 13, false);
         assert!(sb.render_animated_rows());
         assert!(!read_frame().is_empty(), "restore the normal text colors");
-        sb.text_animation_step = 14;
+        sb.animation = Clock::frame(1, 14, false);
         assert!(sb.render_animated_rows());
         assert!(read_frame().is_empty(), "blank padding needs no repaint");
         assert_eq!(std::fs::read(&sb.rows_file).unwrap(), rows_map);
@@ -2815,13 +2607,45 @@ mod tests {
         pane.h -= 1;
         assert!(sb.daemon.as_mut().unwrap().writers.measure(&[pane]));
         assert!(!sb.render_animated_rows());
-        sb.tick = 2;
+        sb.animation = Clock::frame(2, 14, false);
         sb.render_status_tick();
         assert!(read_frame().contains("\x1b[2;2H"));
+
+        // Only the session heading fits in the watched pane. A taller
+        // reader still sees the working agent and needs the next frame.
+        let size = sb.daemon.as_ref().unwrap().size;
+        let follow = sb.follow_selection;
+        sb.daemon.as_mut().unwrap().size = (80, 5);
+        sb.follow_selection = false;
+        sb.scroll = 0;
+        sb.render(true);
+        assert!(!sb.last_frame.contains(SPIN[2]));
+        assert!(read_frame().contains(SPIN[2]));
+        assert!(sb.activity.animating_text(&sb.settings.settings));
+        assert!(
+            !sb.render_animated_rows(),
+            "different heights need full frames"
+        );
+        let short_map = std::fs::read_to_string(&sb.rows_file).unwrap();
+        let tall_map = crate::pane_writers::read_rows(&runtime, "%100").unwrap();
+        assert!(!short_map.contains("%2\t"));
+        assert!(tall_map.contains("%2\t"));
+        sb.animation = Clock::frame(3, 0, false);
+        sb.render_status_tick();
+        assert!(read_frame().contains(SPIN[3]));
+        assert_eq!(std::fs::read_to_string(&sb.rows_file).unwrap(), short_map);
+        assert_eq!(
+            crate::pane_writers::read_rows(&runtime, "%100").unwrap(),
+            tall_map
+        );
+
         sb.daemon.as_mut().unwrap().writers.clear();
+        sb.render(true);
+        assert!(!sb.activity.animating(&sb.settings.settings));
+        sb.daemon.as_mut().unwrap().size = size;
+        sb.follow_selection = follow;
         std::fs::remove_file(path).unwrap();
-        sb.tick = 7;
-        sb.text_animation_step = 0;
+        sb.animation = Clock::frame(7, 0, false);
     }
 
     /// `v`/`V` over the all-panes tree: toggles, a range that follows the
@@ -2831,9 +2655,9 @@ mod tests {
         sb.settings.settings.tmux_management_enabled = true;
         sb.overlay = None;
         sb.search.query.clear();
-        sb.plugin_selected = true;
-        sb.rows = vec![row("%22")];
-        sb.panes = vec![
+        sb.list.plugin_selected = true;
+        sb.list.rows = vec![row("%22")];
+        sb.list.panes = vec![
             pane("$1", "work", "@1", 1, "editor", "%11", 1, "nvim", None),
             pane("$1", "work", "@2", 2, "server", "%21", 1, "npm", None),
             pane("$1", "work", "@2", 2, "server", "%22", 2, "node", Some(0)),
@@ -2841,7 +2665,7 @@ mod tests {
         ];
         sb.rebuild_visible(false);
         // $1, %11, @2, %21, %22, $2, %31
-        assert_eq!(sb.visible.len(), 7);
+        assert_eq!(sb.list.visible.len(), 7);
         let at = |sb: &mut Sidebar, row: usize, key: Key| {
             sb.select_index(row);
             sb.dispatch_key(key);
@@ -2849,35 +2673,45 @@ mod tests {
         at(sb, 2, Key::Mark);
         at(sb, 4, Key::Mark);
         assert_eq!(
-            sb.marked_ids(),
+            sb.selection.marked_ids(&sb.list),
             ["%11", "%21"],
             "v builds a gapped selection"
         );
         at(sb, 2, Key::Mark);
-        assert_eq!(sb.marked_ids(), ["%21"], "v again drops only that record");
+        assert_eq!(
+            sb.selection.marked_ids(&sb.list),
+            ["%21"],
+            "v again drops only that record"
+        );
         sb.dispatch_key(Key::AllStates);
-        assert!(sb.marked_ids().is_empty(), "esc clears the selection");
+        assert!(
+            sb.selection.marked_ids(&sb.list).is_empty(),
+            "esc clears the selection"
+        );
 
         at(sb, 7, Key::Mark);
         at(sb, 3, Key::MarkRange);
         assert_eq!(
-            sb.marked_ids(),
+            sb.selection.marked_ids(&sb.list),
             ["@2", "%31"],
             "the range starts at its anchor"
         );
         sb.dispatch_key(Key::Down);
         sb.dispatch_key(Key::Down);
-        assert_eq!(sb.marked_ids(), ["@2", "%21", "%22", "%31"]);
+        assert_eq!(
+            sb.selection.marked_ids(&sb.list),
+            ["@2", "%21", "%22", "%31"]
+        );
         sb.dispatch_key(Key::Up);
         assert_eq!(
-            sb.marked_ids(),
+            sb.selection.marked_ids(&sb.list),
             ["@2", "%21", "%31"],
             "moving back shrinks it"
         );
         sb.dispatch_key(Key::Up);
         sb.dispatch_key(Key::Up);
         assert_eq!(
-            sb.marked_ids(),
+            sb.selection.marked_ids(&sb.list),
             ["%11", "@2", "%31"],
             "and crosses the anchor"
         );
@@ -2888,7 +2722,7 @@ mod tests {
             sb.dispatch_key(Key::Down);
         }
         assert_eq!(
-            sb.marked_ids(),
+            sb.selection.marked_ids(&sb.list),
             ["%11", "@2", "%31"],
             "V again ends the range"
         );
@@ -2920,15 +2754,26 @@ mod tests {
 
         sb.search.query = "absent".into();
         sb.rebuild_visible(false);
-        assert_eq!(sb.marked_ids().len(), 3, "hidden records stay selected");
+        assert_eq!(
+            sb.selection.marked_ids(&sb.list).len(),
+            3,
+            "hidden records stay selected"
+        );
         sb.search.query.clear();
         sb.rebuild_visible(false);
-        let closed = sb.panes.pop().unwrap();
-        assert_eq!(sb.marked_ids(), ["%11", "@2"], "closed records drop out");
-        sb.panes.push(closed);
+        let closed = sb.list.panes.pop().unwrap();
+        assert_eq!(
+            sb.selection.marked_ids(&sb.list),
+            ["%11", "@2"],
+            "closed records drop out"
+        );
+        sb.list.panes.push(closed);
 
-        sb.marked = ["$1", "%21", "@2", "%31"].map(String::from).into();
-        sb.delete_marked(&sb.marked_ids(), "client".into());
+        sb.selection.clear_marks(&sb.list);
+        for ordinal in [1, 4, 3, 7] {
+            at(sb, ordinal, Key::Mark);
+        }
+        sb.delete_marked(&sb.selection.marked_ids(&sb.list), "client".into());
         let Some(Overlay::Confirm(targets)) = &sb.overlay else {
             panic!("bulk dd asks first");
         };
@@ -2943,24 +2788,37 @@ mod tests {
         );
         sb.dispatch_key(Key::Other);
         assert!(sb.overlay.is_none());
-        assert_eq!(sb.marked_ids().len(), 4, "cancel keeps the selection");
+        assert_eq!(
+            sb.selection.marked_ids(&sb.list).len(),
+            4,
+            "cancel keeps the selection"
+        );
 
-        sb.marked = ["%31", "@2"].map(String::from).into();
+        sb.selection.clear_marks(&sb.list);
+        at(sb, 7, Key::Mark);
+        at(sb, 3, Key::Mark);
         sb.copy_reference(None);
         assert_eq!(
             crate::mux::tmux::command(&["show-buffer"]).unwrap_or_default(),
             "tmux window @2\ntmux pane %31",
             "yy copies the selection in tree order"
         );
-        assert!(sb.marked_ids().is_empty(), "a command ends the selection");
+        assert!(
+            sb.selection.marked_ids(&sb.list).is_empty(),
+            "a command ends the selection"
+        );
 
         sb.settings.settings.show_all_panes = false;
         sb.rebuild_visible(false);
         at(sb, 1, Key::Mark);
         sb.settings.settings.show_all_panes = true;
         sb.rebuild_visible(false);
-        assert_eq!(sb.marked_ids(), ["%22"], "agent rows select their pane");
-        sb.clear_marks();
+        assert_eq!(
+            sb.selection.marked_ids(&sb.list),
+            ["%22"],
+            "agent rows select their pane"
+        );
+        sb.selection.clear_marks(&sb.list);
     }
 
     // Optional, synthetic-only private tmux screen inspection. The production
@@ -2971,7 +2829,7 @@ mod tests {
         for base in ["light", "terminal"] {
             let file = crate::app_config::parse(&format!("[theme]\nbase='{base}'")).unwrap();
             sb.palette = Palette::resolve(file.theme.as_ref().unwrap());
-            sb.rows = ["blocked", "working", "idle", "done"]
+            sb.list.rows = ["blocked", "working", "idle", "done"]
                 .iter()
                 .enumerate()
                 .map(|(i, state)| {
@@ -2981,11 +2839,11 @@ mod tests {
                     r
                 })
                 .collect();
-            sb.visible = (0..4).map(VisiblePane::Agent).collect();
-            sb.sel = 2;
-            sb.active = "%2".into();
-            sb.plugin_selected = true;
-            sb.tick = 0;
+            sb.list.visible = (0..4).map(VisiblePane::Agent).collect();
+            sb.select_index(2);
+            sb.list.active = "%2".into();
+            sb.list.plugin_selected = true;
+            sb.animation = Clock::default();
             sb.search.query.clear();
             sb.attention_filter = false;
             sb.search.editing = false;
@@ -3307,10 +3165,10 @@ mod tests {
         let settings = crate::app_config::resolve(&file, &Default::default()).unwrap();
         sb.normal_keys = settings.normal.clone();
         sb.search_keys = settings.search.clone();
-        sb.rows = vec![row("%1")];
-        sb.rows[0].state = "working".into();
-        sb.visible = vec![VisiblePane::Agent(0)];
-        sb.sel = 1;
+        sb.list.rows = vec![row("%1")];
+        sb.list.rows[0].state = "working".into();
+        sb.list.visible = vec![VisiblePane::Agent(0)];
+        sb.select_index(1);
         sb.search.query.clear();
         sb.search.editing = false;
 
@@ -3361,10 +3219,10 @@ mod tests {
             sb.last_frame
         );
         let saved_palette = sb.palette.clone();
-        let saved_panes = sb.panes.clone();
-        let saved_visible = sb.visible.clone();
+        let saved_panes = sb.list.panes.clone();
+        let saved_visible = sb.list.visible.clone();
         let saved_glyphs = sb.settings.settings.glyphs;
-        sb.panes = vec![pane("$2", "s", "@4", 1, "shell", "%1", 1, "sh", Some(0))];
+        sb.list.panes = vec![pane("$2", "s", "@4", 1, "shell", "%1", 1, "sh", Some(0))];
         let file =
             crate::app_config::parse("[theme.colors]\naccent_fg = 100\ndone_fg = 111").unwrap();
         sb.palette = Palette::resolve(file.theme.as_ref().unwrap());
@@ -3416,8 +3274,8 @@ mod tests {
             }
         }
         sb.palette = saved_palette;
-        sb.panes = saved_panes;
-        sb.visible = saved_visible;
+        sb.list.panes = saved_panes;
+        sb.list.visible = saved_visible;
         sb.settings.settings.glyphs = saved_glyphs;
         sb.settings.settings.show_all_panes = false;
         sb.overlay = None;
@@ -3533,7 +3391,7 @@ mod tests {
         sb.render(true);
 
         sb.daemon.as_mut().unwrap().size = (80, 3);
-        sb.rows.clear();
+        sb.list.rows.clear();
         sb.rebuild_visible(false);
         sb.render(true);
         let short = ansi.replace_all(&sb.last_frame, "");
@@ -3585,7 +3443,7 @@ mod tests {
     }
 
     fn themed_frames(sb: &mut Sidebar) {
-        let tags = format!("v9.9.9\n{}\n", current_tag());
+        let tags = format!("v9.9.9\n{CURRENT_TAG}\n");
         std::fs::write(sb.plugin_dir.join("target/release/.agenmux-tags"), &tags).unwrap();
         let ansi = regex::Regex::new(r"\x1b\[[0-9;]*[A-Za-z]").unwrap();
         let plain = |frame: &str| {
@@ -3610,14 +3468,14 @@ mod tests {
             for focused in [false, true] {
                 for state in ["blocked", "working", "idle", "done"] {
                     for tick in [0, 2, 7] {
-                        sb.rows = vec![row("%1")];
-                        sb.rows[0].state = state.into();
-                        sb.rows[0].title = "Synthetic task".into();
-                        sb.visible = vec![VisiblePane::Agent(0)];
-                        sb.sel = 1;
-                        sb.active = "%1".into();
-                        sb.plugin_selected = focused;
-                        sb.tick = tick;
+                        sb.list.rows = vec![row("%1")];
+                        sb.list.rows[0].state = state.into();
+                        sb.list.rows[0].title = "Synthetic task".into();
+                        sb.list.visible = vec![VisiblePane::Agent(0)];
+                        sb.select_index(1);
+                        sb.list.active = "%1".into();
+                        sb.list.plugin_selected = focused;
+                        sb.animation = Clock::frame(tick, 0, false);
                         for mode in 0..10 {
                             sb.search.query.clear();
                             sb.attention_filter = false;
@@ -3642,7 +3500,7 @@ mod tests {
                                     })
                                 }
                                 7 => sb.search.query = "absent".into(),
-                                8 => sb.rows.clear(),
+                                8 => sb.list.rows.clear(),
                                 9 => {
                                     sb.overlay = Some(Overlay::Versions {
                                         sel: 0,

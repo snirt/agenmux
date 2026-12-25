@@ -284,10 +284,10 @@ impl Sidebar {
             return false;
         };
         let writers_changed = daemon.writers.measure(&ms);
-        let Some(w) = watched_width(&ms, &self.active_session) else {
+        let Some(w) = watched_width(&ms, &self.list.active_session) else {
             return writers_changed;
         };
-        let size = (w, watched_height(&ms, &self.active_session));
+        let size = (w, watched_height(&ms, &self.list.active_session));
         let changed = writers_changed || daemon.size != size;
         daemon.size = size;
         changed
@@ -360,8 +360,8 @@ impl Sidebar {
         }
         // Keep the shared width within the narrowest tmux sidebar to avoid
         // wrapping click rows. Rex follows the width of the watched sidebar.
-        let mut w = watched_width(&ms, &self.active_session).unwrap_or(usize::MAX);
-        let h = watched_height(&ms, &self.active_session);
+        let mut w = watched_width(&ms, &self.list.active_session).unwrap_or(usize::MAX);
+        let h = watched_height(&ms, &self.list.active_session);
         let drag: Option<(String, usize)> = {
             let d = self.daemon.as_ref().unwrap();
             ms.iter()
@@ -399,7 +399,7 @@ impl Sidebar {
         }
         if !put_back.is_empty() {
             self.mux.resize_panes(&put_back);
-            w = watched_width(&ms, &self.active_session).unwrap_or(w);
+            w = watched_width(&ms, &self.list.active_session).unwrap_or(w);
         }
         let visible_windows = self.mux.visible_windows();
         let visible_panes = if visible_windows.is_empty() {
@@ -449,7 +449,7 @@ impl Sidebar {
         };
         let daemon = self.daemon.as_mut().unwrap();
         if !panes.is_empty() {
-            daemon.size.1 = watched_height(&panes, &self.active_session);
+            daemon.size.1 = watched_height(&panes, &self.list.active_session);
         }
         daemon.writers.reconcile(
             panes

@@ -8,12 +8,13 @@ shell bootstrap — keep changes in that spirit.
 ```sh
 git clone https://github.com/snirt/agenmux
 cd agenmux
-cargo test
+cargo test --locked
 tests/run.sh          # private-tmux and integration checks
-tests/sanity.sh       # Nix release/install smoke (network required)
+make container-test   # release/install smoke with tmux 3.7b (network required)
 ```
 
-Requirements: Rust 1.90 or newer, tmux, and bash for TPM/pre-binary bootstrap.
+Use Rust 1.90 or newer. The integration checks need Bash, tmux, Expect and
+Lua. The container smoke test also needs Docker or Podman.
 
 ## Adding an agent
 
@@ -22,18 +23,21 @@ See [Adding / overriding agents](docs/custom-agents.md) for the
 config format.
 
 1. Add `agents/<name>.conf`.
-2. Capture real screens into fixtures so the detection is tested against actual
-   output:
+2. Capture the title and screen in a private temporary directory as the
+   agent moves from idle to working and back. For example:
 
    ```sh
-   tmux capture-pane -p -t <pane> > tests/fixtures/<name>-idle.txt
-   tmux capture-pane -p -t <pane> > tests/fixtures/<name>-working.txt
-   tmux capture-pane -p -t <pane> > tests/fixtures/<name>-blocked.txt
+   capture=$(mktemp -d)
+   tmux capture-pane -p -t "$pane" > "$capture/working.txt"
+   tmux display-message -p -t "$pane" '#{pane_title}' > "$capture/working.title"
    ```
 
-   Real captures beat synthetic ones — only reconstruct a screen by hand when a
-   state is hard to trigger.
-3. Add the expected states to the test suite and run `tests/run.sh`.
+   Replace prompts, local paths and identifying details with placeholders.
+   Keep only the UI structure needed for detection. Save the reviewed files
+   under `tests/fixtures/<name>/`, using `idle.txt`, `working.txt`,
+   `working-2.txt`, `blocked.txt` and matching `.title` files as needed.
+3. Run `cargo test --locked --test parity` and `tests/run.sh`. The parity
+   test discovers the screens and derives the expected state from each filename.
 
 ## Code changes
 
@@ -45,19 +49,23 @@ config format.
   `toggle.rs`, `keys.rs`); preserve option names, hook indexes,
   processless panes, and exact-client targeting. Rex integration lives in
   `src/mux/rex.rs`, the Lua scripts in `src/mux/rex/`, and `rex/agenmux.lua`.
-  Code outside `src/mux/` never names either backend: it uses the
-  `Multiplexer` trait or the connection-less functions in `src/mux/mod.rs`;
+  Code outside the `mux` module never names either backend: it uses the
+  `Multiplexer` trait or the connection-less functions in `src/mux.rs`;
   see [Multiplexer backends](docs/development.md#multiplexer-backends).
 - The only shell boundary is `agenmux.tmux`, `scripts/install-bin.sh`,
   `scripts/install-app.sh`, and `scripts/version.sh`; Rex's boundary is
   `rex/agenmux.lua`. Do not put runtime logic back into shell wrappers.
 - Match existing Rust and shell style, quote shell expansions, and prefer tmux
   format strings over extra subprocesses on hot paths.
+- Keep implementation plans in `docs/plans/YYYY-MM-DD-ax-NNN-slug.md`.
+  Use the issue number, padded to at least three digits. Move finished
+  plans to `docs/plans/archive/`. In the archive, `ax-000` identifies
+  historical work with no known issue.
 
 ## Before you open a PR
 
-- [ ] `cargo test` passes
-- [ ] `tests/run.sh` passes (includes `tests/no-stale-runtime-refs.sh`)
+- [ ] `cargo test --locked` passes
+- [ ] `tests/run.sh` passes (includes `tests/sh/no-stale-runtime-refs.sh`)
 - [ ] New/changed detection has a fixture behind it
 - [ ] README or `docs/` updated if you added an option or changed behavior
 - [ ] One focused change per PR
@@ -106,6 +114,6 @@ the manifest.
 
 ## Reporting bugs
 
-Detection is scraping-only, so state bugs are usually a screen that didn't match
-a rule. Include a `tmux capture-pane -p` dump of the misdetected pane, the agent,
-and what state you expected — that dump can often become the fixture that fixes it.
+For a detection bug, include the agent, the expected state and a sanitized
+example of the misdetected screen and title. Follow the [capture
+steps](#adding-an-agent) before sharing anything from a live pane.

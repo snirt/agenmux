@@ -3,14 +3,22 @@
 ## Tests
 
 ```sh
-cargo test --locked  # Rust unit and integration tests
-tests/run.sh         # fast fixture and integration tests
-tests/sanity.sh      # release smoke + source build (requires tmux 3.7)
-make container-test # run the release/real-tmux sanity suite in Docker or Podman
-make container-use  # open the current checkout in an interactive tmux harness
-make container-install # run the public website installer in a clean tmux harness
-make container-install-local # run this checkout's installer before site deployment
+cargo test --locked  # Rust unit and integration tests, including detection fixtures
+tests/run.sh         # shell, Lua and private tmux checks
+make container-test  # release smoke and source build with tmux 3.7b
 ```
+
+Cargo discovers the integration suites in `tests/*.rs`. `tests/run.sh`
+runs scripts from `tests/sh/` and the Rex layout checks in `tests/rex/`.
+`tests/rex/width-live.sh` is a separate interactive test that moves the
+focused Rex window and adjusts sidebar widths.
+
+## Development environments
+
+| Build file | Commands | Purpose |
+| --- | --- | --- |
+| `Containerfile` | `make container-*` | Run the same Rust and tmux 3.7b environment as CI in Docker or Podman. Use it for release, plugin and installer checks. |
+| `scripts/Dockerfile.dev` | `make dev-docker` | Work interactively with Pi, Node.js, Rust and the distribution's tmux in Docker. Cargo downloads and builds persist in named volumes. |
 
 For live development without overwriting the installed release binary:
 
@@ -31,8 +39,15 @@ binary; it does not download a newer GitHub release. Docker copies
 host-specific `agenmux.tmux`/`agents-mon.tmux` bootstrap lines and runs the
 installer wizard against a writable copy. It does not edit the host config.
 Other host-only plugin paths need matching mounts.
-The Docker image caches system tools, Rust, and Pi; named volumes cache Cargo
-downloads and build output between runs.
+
+### CI and installer checks
+
+```sh
+make container-test          # run tests/sh/sanity.sh on the baked checkout
+make container-use           # open the current checkout in a tmux session
+make container-install       # try the public website installer in a clean HOME
+make container-install-local # try this checkout's installer before deployment
+```
 
 The OCI harness accepts Docker or Podman (override detection with
 `CONTAINER_ENGINE=podman`). `container-test` builds one pinned image containing
@@ -77,16 +92,25 @@ Runtime shell is limited to five entrypoints: `agenmux.tmux` is TPM/pre-binary b
 `scripts/container-entrypoint.sh` drives the OCI test harness. The other `scripts/` files are
 release and dev tooling. All plugin runtime behavior lives in Rust.
 
-Fixtures in `tests/fixtures/` are named `<agent>-<state>[-N].txt`, with an
-optional matching `.title`. Most are sanitized real `tmux capture-pane -p` dumps;
-hard-to-trigger states (some `*-blocked` and `opencode-*`) are synthetic
-reconstructions. To improve accuracy, re-capture a real screen into a fixture:
+## Fixtures
 
-```sh
-tmux capture-pane -p -t <pane> > tests/fixtures/claude-blocked.txt
-```
+`tests/fixtures/<agent>/<state>[-N].txt` holds a reviewed screen, with an
+optional matching `.title`. For example, `claude/working-2.txt` pairs with
+`claude/working-2.title`. Most screens come from `tmux capture-pane -p`;
+some hard-to-trigger states use synthetic examples. See
+[Adding an agent](../CONTRIBUTING.md#adding-an-agent) for capture and
+sanitization steps. `tests/fixtures/sidebar/` holds the renderer snapshots.
 
 ## Runtime architecture
+
+Modules with children use `foo.rs` beside `foo/`. The sidebar event loop
+coordinates scans, key dispatch and repaint requests. `sidebar/selection.rs`
+tracks the cursor and marks across changes to the visible list.
+`sidebar/animation.rs` schedules indicator and text frames for visible
+rows; `sidebar/render.rs` owns layout and decides when a row patch is safe.
+`input.rs` defines commands and sequences; `input/` handles terminal state,
+decoding and FIFO transport. The CLI and overlays use `app_config` for
+settings and edits, and `release` for cached tags and version comparisons.
 
 The Rust engine is the sole runtime implementation. It runs the scan/sidebar
 hot path with one persistent tmux control-mode connection. Pane output from the
@@ -115,7 +139,7 @@ detached, one active pane stays warm for the next attach.
 ## Multiplexer backends
 
 The scan, sidebar, daemon, overlays, snapshot and live settings reach the
-server only through the `Multiplexer` trait in `src/mux/mod.rs`. tmux
+server only through the `Multiplexer` trait in `src/mux.rs`. tmux
 (`src/mux/tmux.rs`, with its control-mode client in `src/mux/tmux/control.rs`)
 and Rex (`src/mux/rex.rs`, with the Lua scripts it runs in `src/mux/rex/`)
 implement it; `mux::backend()` picks one per process. A backend answers
@@ -127,7 +151,7 @@ reader forwards its terminal input (`mux::routes_keys`); it sizes splits by
 ratio, so `rex/place.lua` places sidebars and settles their widths, and its
 panes report `SidebarPane::self_sized`; it renumbers windows after a close,
 so restore matches them by id (`Live::by_id`). The Lua policy has its own test,
-`tests/rex-layout.lua`, which `tests/run.sh` runs.
+`tests/rex/layout.lua`, which `tests/run.sh` runs.
 
 To add a backend:
 
@@ -150,8 +174,8 @@ key tables and hooks (`src/mux/tmux/setup.rs`), sidebar panes
 (`panes.rs`), the toggle (`toggle.rs`), key, click and wheel senders
 (`keys.rs`), update teardown and reopen (`view.rs`) and notification clicks
 (`notified.rs`). `main.rs` hands every internal command it does not own to
-`mux::run_command`. Code outside `src/mux/` never names `mux::tmux` or
-`mux::rex`: `tests/mux-boundary.sh` enforces that,
-`tests/mux-boundary-self-test.sh` proves the gate catches a planted import,
+`mux::run_command`. Code outside the `mux` module never names `mux::tmux` or
+`mux::rex`: `tests/sh/mux-boundary.sh` enforces that,
+`tests/sh/mux-boundary-self-test.sh` proves the gate catches a planted import,
 and `tests/run.sh` pins `AGENMUX_MUX=tmux` so the suites run against tmux even
 from a Rex block.

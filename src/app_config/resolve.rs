@@ -66,7 +66,7 @@ fn compatibility(suffix: &str, value: &str) -> Result<FileConfig, ConfigError> {
         value
             .parse::<u16>()
             .ok()
-            .filter(|n| (1..=10000).contains(n))
+            .filter(|n| (1..=MAX_CELLS).contains(n))
             .ok_or_else(bad)
     };
     match suffix {
@@ -136,29 +136,10 @@ pub fn resolve_cli(
     validate(file)?;
     let (quick_launchers, mut sources) = resolve_quick_launchers(file.quick_launchers.as_ref())?;
     sources.extend(
-        [
-            ("display.mode", "default"),
-            ("display.show_all_panes", "default"),
-            ("display.show_frame", "default"),
-            ("display.agent_label", "default"),
-            ("display.animate", "default"),
-            ("display.animate_text", "default"),
-            ("display.glyphs", "default"),
-            ("display.sidebar_width", "default"),
-            ("display.sidebar_position", "default"),
-            ("display.popup_width", "default"),
-            ("display.popup_height", "default"),
-            ("behavior.notifications", "default"),
-            ("behavior.auto_update", "default"),
-            ("behavior.hide_windows", "default"),
-            ("tmux_management.enabled", "default"),
-            ("tmux_management.confirm_delete", "default"),
-            ("tmux_management.resume_agents", "default"),
-            ("tmux_management.undo_history", "default"),
-            ("keys.sequence_timeout_ms", "default"),
-        ]
-        .into_iter()
-        .map(|(name, source)| (name.to_string(), source.to_string())),
+        settings::FIELDS
+            .iter()
+            .chain([&settings::TIMEOUT])
+            .map(|field| (field.name.to_owned(), "default".into())),
     );
     let mut result = AppConfig {
         sequence_timeout_ms: 1000,
@@ -410,10 +391,7 @@ pub struct LiveConfig {
 impl LiveConfig {
     pub fn new(settings: AppConfig) -> Self {
         let cli_mode = (settings.sources.get("display.mode").map(String::as_str) == Some("CLI"))
-            .then(|| match settings.mode {
-                DisplayMode::Split => "split".into(),
-                DisplayMode::Popup => "popup".into(),
-            });
+            .then(|| settings.mode.as_str().to_owned());
         Self {
             settings,
             file: snapshot().cloned().unwrap_or_default(),
@@ -493,6 +471,14 @@ impl LiveConfig {
     }
 }
 
+/// Any changing value works; the clock keeps it readable in show-options.
+pub(super) fn reload_token() -> String {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos().to_string())
+        .unwrap_or_else(|_| "reload".into())
+}
+
 /// Validate the file, reinstall the key tables when the keymap moved, then
 /// bump the token every live view watches. Nothing is signalled unless the file
 /// is valid, so a typo cannot take a running sidebar down with it.
@@ -523,12 +509,7 @@ pub fn reload(plugin_dir: &Path) -> i32 {
     let Ok(reinstalled) = crate::mux::reinstall_keys(plugin_dir, &config) else {
         return 1;
     };
-    // Any changing value works; the clock keeps it readable in show-options.
-    let token = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos().to_string())
-        .unwrap_or_else(|_| "reload".into());
-    if crate::mux::publish_reload(&token).is_err() {
+    if crate::mux::publish_reload(&reload_token()).is_err() {
         eprintln!("agenmux: cannot publish the reload signal");
         return 1;
     }
