@@ -89,13 +89,16 @@ jobs:
             target: x86_64-apple-darwin
             binary: target/x86_64-apple-darwin/release/agenmux
             shell_harness: false
+            # Homebrew can spend 45 minutes building tmux dependencies from
+            # source on Intel before the Rust tests and release build start.
+            timeout_minutes: 90
           - runner: macos-15
             artifact: agenmux-macos-aarch64
             target: aarch64-apple-darwin
             binary: target/aarch64-apple-darwin/release/agenmux
 
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.timeout_minutes || 45 }}
 
     steps:
       - name: Check out repository

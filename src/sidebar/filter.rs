@@ -2,7 +2,7 @@ use crate::input::Key;
 use crate::scan::{PaneMeta, PaneRow};
 use std::collections::HashSet;
 
-use super::{PaneOccurrence, Sidebar, VisiblePane};
+use super::{Sidebar, VisiblePane};
 
 fn needs_attention(row: &PaneRow) -> bool {
     matches!(row.state.as_str(), "done" | "working" | "blocked")
@@ -140,123 +140,13 @@ fn with_record_rows(
 }
 
 impl Sidebar {
-    pub(super) fn visible_pane_id(&self, pane: VisiblePane) -> &str {
-        match pane {
-            VisiblePane::Agent(i) => &self.rows[i].pane,
-            VisiblePane::Inventory(i) | VisiblePane::Session(i) | VisiblePane::Window(i) => {
-                &self.panes[i].pane
-            }
-        }
-    }
-
-    /// The tmux record a row stands for: `$n` session, `@n` window, `%n` pane.
-    pub(super) fn visible_id(&self, pane: VisiblePane) -> &str {
-        match pane {
-            VisiblePane::Session(i) => &self.panes[i].session_id,
-            VisiblePane::Window(i) => &self.panes[i].window_id,
-            VisiblePane::Agent(_) | VisiblePane::Inventory(_) => self.visible_pane_id(pane),
-        }
-    }
-
-    pub(super) fn cursor_id(&self) -> Option<String> {
-        let row = self.visible.get(self.cursor_row()?)?;
-        Some(self.visible_id(*row).to_string())
-    }
-
-    /// Selected ids, the open range included: anchor through cursor in
-    /// visible order. A hidden anchor leaves the range empty.
-    pub(super) fn marked_set(&self) -> HashSet<&str> {
-        let mut set: HashSet<&str> = self.marked.iter().map(String::as_str).collect();
-        let anchor = self.range_anchor.as_deref().and_then(|anchor| {
-            self.visible
-                .iter()
-                .position(|&row| self.visible_id(row) == anchor)
-        });
-        if let (Some(anchor), Some(cursor)) = (anchor, self.cursor_row()) {
-            let rows = &self.visible[anchor.min(cursor)..=anchor.max(cursor)];
-            set.extend(rows.iter().map(|&row| self.visible_id(row)));
-        }
-        set
-    }
-
-    /// Selected records still in tmux, in tree order. Closed ones drop out
-    /// here, so the set never needs pruning.
-    pub(super) fn marked_ids(&self) -> Vec<String> {
-        let set = self.marked_set();
-        let mut out: Vec<String> = Vec::new();
-        for pane in &self.panes {
-            for id in [&pane.session_id, &pane.window_id, &pane.pane] {
-                if set.contains(id.as_str()) && !out.contains(id) {
-                    out.push(id.clone());
-                }
-            }
-        }
-        out
-    }
-
-    /// `v`: toggle the cursor row; in range mode, keep the range and end it.
-    pub(super) fn toggle_mark(&mut self) {
-        if self.range_anchor.is_some() {
-            self.end_range();
-        } else if let Some(id) = self.cursor_id() {
-            if !self.marked.remove(&id) {
-                self.marked.insert(id);
-            }
-        }
-    }
-
-    /// `V`: anchor a range at the cursor row; again, keep it and end it.
-    pub(super) fn toggle_range(&mut self) {
-        if self.range_anchor.is_some() {
-            self.end_range();
-        } else {
-            self.range_anchor = self.cursor_id();
-        }
-    }
-
-    fn end_range(&mut self) {
-        self.marked = self.marked_ids().into_iter().collect();
-        self.range_anchor = None;
-    }
-
-    /// Drop the selection and any open range; false when there was none.
-    pub(super) fn clear_marks(&mut self) -> bool {
-        let had = self.range_anchor.is_some() || !self.marked_ids().is_empty();
-        self.marked.clear();
-        self.range_anchor = None;
-        had
-    }
-
-    pub(super) fn visible_occurrence(&self, pane: VisiblePane) -> Option<PaneOccurrence> {
-        let (i, window, pane_id) = match pane {
-            VisiblePane::Agent(_) => return None,
-            VisiblePane::Session(i) => (i, false, false),
-            VisiblePane::Window(i) => (i, true, false),
-            VisiblePane::Inventory(i) => (i, true, true),
-        };
-        let pane = &self.panes[i];
-        Some(PaneOccurrence {
-            session_id: pane.session_id.clone(),
-            window_id: if window {
-                pane.window_id.clone()
-            } else {
-                String::new()
-            },
-            pane: if pane_id {
-                pane.pane.clone()
-            } else {
-                String::new()
-            },
-        })
-    }
-
     pub(super) fn visible_agent_row(&self, pane: VisiblePane) -> Option<&PaneRow> {
         let i = match pane {
             VisiblePane::Agent(i) => Some(i),
-            VisiblePane::Inventory(i) => self.panes[i].agent_index,
+            VisiblePane::Inventory(i) => self.list.panes[i].agent_index,
             VisiblePane::Session(_) | VisiblePane::Window(_) => None,
         }?;
-        self.rows.get(i)
+        self.list.rows.get(i)
     }
 
     pub(super) fn visible_state(&self, pane: VisiblePane) -> &str {
@@ -264,135 +154,36 @@ impl Sidebar {
             .map_or("idle", |row| row.state.as_str())
     }
 
-    pub(super) fn active_visible_index(&self) -> Option<usize> {
-        let matches =
-            |pane: VisiblePane| pane.is_pane() && self.visible_pane_id(pane) == self.active;
-        self.visible
-            .iter()
-            .position(|&pane| {
-                matches(pane)
-                    && matches!(pane, VisiblePane::Inventory(i) if self.panes[i].session_id == self.active_session)
-            })
-            .or_else(|| self.visible.iter().position(|&pane| matches(pane)))
-    }
-
-    pub(super) fn cursor_row(&self) -> Option<usize> {
-        if self.plugin_selected {
-            return self.sel.checked_sub(1).filter(|&i| i < self.visible.len());
-        }
-        self.active_visible_index()
-    }
-    pub(super) fn select_index(&mut self, index: usize) {
-        self.sel = index.max(1);
-        self.follow_selection = true;
-        self.clamp_sel();
-        self.sync_sel_pane();
-    }
-
-    pub(super) fn move_sel(&mut self, d: i64) {
-        self.select_index((self.sel as i64 + d).max(1) as usize);
-    }
-
     pub(super) fn scroll_viewport(&mut self, d: i64) {
         self.scroll = (self.scroll as i64 + d).max(0) as usize;
         self.follow_selection = false;
     }
 
-    fn clamp_sel(&mut self) {
-        if self.sel > self.visible.len() {
-            self.sel = self.visible.len();
-        }
-        if self.sel < 1 {
-            self.sel = 1;
-        }
-    }
-
-    fn sync_sel_pane(&mut self) {
-        let selected = self.visible.get(self.sel.wrapping_sub(1)).copied();
-        self.sel_pane = selected
-            .map(|pane| self.visible_pane_id(pane).to_string())
-            .unwrap_or_default();
-        self.sel_occurrence = selected.and_then(|pane| self.visible_occurrence(pane));
-    }
-
-    fn restore_sel(&mut self) {
-        // after a rescan/filter, follow the remembered pane when it remains
-        // visible; otherwise keep the nearest valid result
-        if self.sel_pane.is_empty() {
-            self.sync_sel_pane();
-            return;
-        }
-        let exact = self.sel_occurrence.as_ref().and_then(|selected| {
-            self.visible
-                .iter()
-                .position(|&pane| self.visible_occurrence(pane).as_ref() == Some(selected))
-        });
-        let physical = || {
-            self.visible
-                .iter()
-                .position(|&pane| pane.is_pane() && self.visible_pane_id(pane) == self.sel_pane)
-        };
-        // A pane hidden by a collapsed branch hands the cursor to its nearest
-        // visible header: the split window's, else the session's.
-        let ancestor = || {
-            let selected = self.sel_occurrence.as_ref()?;
-            if !self.panes.iter().any(|pane| pane.pane == self.sel_pane) {
-                return None;
-            }
-            [selected.window_id.as_str(), ""].iter().find_map(|window| {
-                self.visible.iter().position(|&pane| {
-                    matches!(pane, VisiblePane::Session(_) | VisiblePane::Window(_))
-                        && self.visible_occurrence(pane).is_some_and(|occurrence| {
-                            occurrence.session_id == selected.session_id
-                                && occurrence.window_id == *window
-                        })
-                })
-            })
-        };
-        match exact.or_else(physical).or_else(ancestor) {
-            Some(i) => {
-                self.sel = i + 1;
-                self.sync_sel_pane();
-            }
-            None => {
-                self.clamp_sel();
-                self.sync_sel_pane();
-            }
-        }
-    }
-
     pub(super) fn rebuild_visible(&mut self, select_first: bool) {
-        let before = self.visible.len();
-        self.visible = if self.settings.settings.show_all_panes {
+        let before = self.list.visible.len();
+        self.list.visible = if self.settings.settings.show_all_panes {
             let indices = inventory_filtered_indices(
-                &self.panes,
-                &self.rows,
+                &self.list.panes,
+                &self.list.rows,
                 &self.search.query,
                 self.attention_filter,
             );
             let collapsed = self.collapsing().then_some(&self.collapsed);
-            with_record_rows(&self.panes, indices, collapsed)
+            with_record_rows(&self.list.panes, indices, collapsed)
         } else {
-            filtered_indices(&self.rows, &self.search.query, self.attention_filter)
+            filtered_indices(&self.list.rows, &self.search.query, self.attention_filter)
                 .into_iter()
                 .map(VisiblePane::Agent)
                 .collect()
         };
         if select_first {
-            self.sel = 1;
-            self.follow_selection = true;
-            self.sync_sel_pane();
+            self.select_index(1);
         } else {
-            self.clamp_sel();
-            self.restore_sel();
-        }
-        if self.visible.is_empty() {
-            self.sel_pane.clear();
-            self.sel_occurrence = None;
+            self.selection.restore(&self.list);
         }
         // A record appeared or vanished: the viewport clamp can otherwise
         // leave the cursor off screen, so follow it on the next render.
-        if self.visible.len() != before {
+        if self.list.visible.len() != before {
             self.follow_selection = true;
         }
     }
@@ -427,10 +218,12 @@ impl Sidebar {
         self.panes_override = Some(effective);
         self.settings.settings.show_all_panes = effective;
         self.adopted_show_all_panes = effective;
+        self.rebuild_panes_view();
+    }
+
+    pub(super) fn rebuild_panes_view(&mut self) {
         self.rebuild_visible(false);
-        if let Some(index) = self.active_visible_index() {
-            self.select_index(index + 1);
-        }
+        self.follow_selection |= self.selection.follow_active(&self.list);
         self.last_frame.clear();
     }
 
@@ -442,56 +235,40 @@ impl Sidebar {
             && self.search.query.trim().is_empty()
     }
 
-    /// Whether the frame animates: a visible agent needs attention, or one is
-    /// hidden under a collapsed header whose `▶` blinks for it.
-    pub(super) fn animating(&self) -> bool {
-        if !self.settings.settings.animate {
-            return false;
-        }
-        let attention = |state: &str| matches!(state, "working" | "blocked" | "done");
-        self.visible
-            .iter()
-            .any(|&pane| attention(self.visible_state(pane)))
-            || (self.collapsing()
-                && !self.collapsed.is_empty()
-                && self.panes.iter().any(|pane| {
-                    pane.agent_index
-                        .and_then(|i| self.rows.get(i))
-                        .is_some_and(|row| attention(&row.state))
-                        && (self.collapsed.contains(&pane.session_id)
-                            || self.collapsed.contains(&pane.window_id))
-                }))
-    }
-
     pub(super) fn branch_collapsed(&self, id: &str) -> bool {
         self.collapsing() && self.collapsed.contains(id)
     }
 
     fn branch_id(&self, row: VisiblePane) -> Option<&str> {
         match row {
-            VisiblePane::Session(i) => Some(&self.panes[i].session_id),
-            VisiblePane::Window(i) => Some(&self.panes[i].window_id),
+            VisiblePane::Session(i) => Some(&self.list.panes[i].session_id),
+            VisiblePane::Window(i) => Some(&self.list.panes[i].window_id),
             VisiblePane::Agent(_) | VisiblePane::Inventory(_) => None,
         }
     }
 
     /// Nearest header above `index` that contains its row.
     fn parent_header(&self, index: usize) -> Option<usize> {
-        let (i, below_window) = match self.visible[index] {
+        let (i, below_window) = match self.list.visible[index] {
             VisiblePane::Inventory(i) => (i, true),
             VisiblePane::Window(i) => (i, false),
             VisiblePane::Session(_) | VisiblePane::Agent(_) => return None,
         };
-        let pane = &self.panes[i];
-        (0..index).rev().find(|&j| match self.visible[j] {
-            VisiblePane::Window(q) => below_window && self.panes[q].window_id == pane.window_id,
-            VisiblePane::Session(q) => self.panes[q].session_id == pane.session_id,
+        let pane = &self.list.panes[i];
+        (0..index).rev().find(|&j| match self.list.visible[j] {
+            VisiblePane::Window(q) => {
+                below_window && self.list.panes[q].window_id == pane.window_id
+            }
+            VisiblePane::Session(q) => self.list.panes[q].session_id == pane.session_id,
             _ => false,
         })
     }
 
     fn set_collapsed(&mut self, header: usize, collapse: bool) {
-        let Some(id) = self.branch_id(self.visible[header]).map(str::to_string) else {
+        let Some(id) = self
+            .branch_id(self.list.visible[header])
+            .map(str::to_string)
+        else {
             return;
         };
         if collapse {
@@ -506,22 +283,26 @@ impl Sidebar {
 
     fn save_snapshot(&mut self) {
         if let Some(store) = self.snapshot.as_mut() {
-            store.save(&self.collapsed, &self.panes);
+            store.save(&self.collapsed, &self.list.panes);
         }
     }
 
     /// Toggle the selected header, or the header of the selected pane.
     pub(super) fn toggle_branch(&mut self) {
-        let Some(index) = self.cursor_row().filter(|_| self.collapsing()) else {
+        let Some(index) = self
+            .selection
+            .cursor_row(&self.list)
+            .filter(|_| self.collapsing())
+        else {
             return;
         };
-        let header = match self.branch_id(self.visible[index]) {
+        let header = match self.branch_id(self.list.visible[index]) {
             Some(_) => Some(index),
             None => self.parent_header(index),
         };
         if let Some(header) = header {
             let collapsed = self
-                .branch_id(self.visible[header])
+                .branch_id(self.list.visible[header])
                 .is_some_and(|id| self.collapsed.contains(id));
             self.set_collapsed(header, !collapsed);
         }
@@ -530,10 +311,14 @@ impl Sidebar {
     /// Collapse an open header; from a pane or a closed header, step out to
     /// the parent header.
     pub(super) fn collapse_branch(&mut self) {
-        let Some(index) = self.cursor_row().filter(|_| self.collapsing()) else {
+        let Some(index) = self
+            .selection
+            .cursor_row(&self.list)
+            .filter(|_| self.collapsing())
+        else {
             return;
         };
-        match self.branch_id(self.visible[index]) {
+        match self.branch_id(self.list.visible[index]) {
             Some(id) if !self.collapsed.contains(id) => self.set_collapsed(index, true),
             _ => {
                 if let Some(parent) = self.parent_header(index) {
@@ -544,17 +329,22 @@ impl Sidebar {
     }
 
     pub(super) fn on_branch_header(&self) -> bool {
-        self.cursor_row()
+        self.selection
+            .cursor_row(&self.list)
             .filter(|_| self.collapsing())
-            .is_some_and(|index| self.branch_id(self.visible[index]).is_some())
+            .is_some_and(|index| self.branch_id(self.list.visible[index]).is_some())
     }
 
     pub(super) fn expand_branch(&mut self) {
-        let Some(index) = self.cursor_row().filter(|_| self.collapsing()) else {
+        let Some(index) = self
+            .selection
+            .cursor_row(&self.list)
+            .filter(|_| self.collapsing())
+        else {
             return;
         };
         if self
-            .branch_id(self.visible[index])
+            .branch_id(self.list.visible[index])
             .is_some_and(|id| self.collapsed.contains(id))
         {
             self.set_collapsed(index, false);
@@ -568,6 +358,7 @@ impl Sidebar {
         }
         if collapse {
             self.collapsed = self
+                .list
                 .panes
                 .iter()
                 .map(|pane| pane.session_id.clone())

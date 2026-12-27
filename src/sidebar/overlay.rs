@@ -1,8 +1,8 @@
-use crate::app_config::{action_for, Action, KeyChord};
+use crate::app_config::{action_for, Action, Document, KeyChord, ValueKind};
 use crate::input::{Key, SequenceAction};
 use crate::mux::{Ids, Kind};
 use crate::release;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::render::{back_hint, clip_frame, clip_width, cursor_mark, join, key_hint, nav_label};
 use super::ui::{Action as UiAction, Editor, Label, Search, Select, SelectedRow, TextEdit, TopBar};
@@ -38,27 +38,46 @@ pub(super) enum Overlay {
 pub(super) struct Settings {
     sel: usize,
     scroll: usize,
-    source: String,
-    path: PathBuf,
-    existed: bool,
-    editable: bool,
+    document: Option<Document>,
     edit: Option<SettingEdit>,
     search: Search,
     confirm: bool,
     message: Option<(bool, String)>,
 }
 
+impl Settings {
+    fn source(&self) -> &str {
+        self.document.as_ref().map_or("", |doc| &doc.source)
+    }
+}
+
 struct SettingEdit {
     name: String,
+    kind: ValueKind,
     editor: Editor,
 }
 
 struct SettingRow {
     name: String,
+    kind: ValueKind,
     persisted: String,
     initial: String,
     effective: String,
     source: String,
+}
+
+impl SettingRow {
+    fn edit(&self) -> SettingEdit {
+        let editor = match self.kind.choices() {
+            Some(choices) => Editor::Select(Select::new(&self.initial, choices)),
+            None => Editor::TextEdit(TextEdit::new(self.initial.clone())),
+        };
+        SettingEdit {
+            name: self.name.clone(),
+            kind: self.kind,
+            editor,
+        }
+    }
 }
 
 const SETTINGS_MOUSE_OPTION: usize = 1 << 31;
@@ -164,59 +183,8 @@ impl Overlay {
     }
 }
 
-/// The release this engine belongs to. install-bin.sh installs the binary that
-/// matches the checkout's Cargo.toml, so this is also the plugin's version.
-pub(super) fn current_tag() -> String {
-    format!("v{}", env!("CARGO_PKG_VERSION"))
-}
-
-/// Newest release, as recorded by install-bin.sh's (at most daily) check.
-/// None unless it is strictly newer than what is running: a checkout ahead of
-/// every release (master, or a just-bumped manifest) must not be told to
-/// "update" to the older tag behind it.
-pub(super) fn update_available(plugin_dir: &Path) -> Option<String> {
-    let release_dir = plugin_dir.join("target/release");
-    let latest = std::fs::read_to_string(release_dir.join(".agenmux-latest"))
-        .or_else(|_| std::fs::read_to_string(release_dir.join(".agents-mon-latest")))
-        .ok()?;
-    let latest = latest.trim();
-    (is_tag(latest) && newer_than(latest, &current_tag())).then(|| latest.to_string())
-}
-
-/// Numeric, component-wise tag compare: is `a` a later release than `b`?
-/// String order is not enough — "v0.1.10" sorts before "v0.1.9".
-fn newer_than(a: &str, b: &str) -> bool {
-    let parts = |t: &str| -> Vec<u64> {
-        t.trim_start_matches('v')
-            .split(['.', '-'])
-            .map(|s| s.parse().unwrap_or(0))
-            .collect()
-    };
-    let (x, y) = (parts(a), parts(b));
-    for i in 0..x.len().max(y.len()) {
-        let (l, r) = (
-            x.get(i).copied().unwrap_or(0),
-            y.get(i).copied().unwrap_or(0),
-        );
-        if l != r {
-            return l > r;
-        }
-    }
-    false
-}
-
-/// Releases install-bin.sh saw on the remote, newest first.
-fn known_tags(plugin_dir: &Path) -> Vec<String> {
-    let release_dir = plugin_dir.join("target/release");
-    let raw = std::fs::read_to_string(release_dir.join(".agenmux-tags"))
-        .or_else(|_| std::fs::read_to_string(release_dir.join(".agents-mon-tags")))
-        .unwrap_or_default();
-    let mut tags: Vec<String> = raw
-        .lines()
-        .map(str::trim)
-        .filter(|t| is_tag(t))
-        .map(String::from)
-        .collect();
+fn picker_tags(plugin_dir: &Path) -> Vec<String> {
+    let mut tags = release::cached_tags(plugin_dir);
     tags.truncate(10);
     tags
 }
@@ -241,15 +209,6 @@ fn picker_sel(tags: &[String], cur: &str, chosen: Option<&str>, sel: usize) -> u
     selected.min(tags.len())
 }
 
-/// A tag is passed to update.sh as an argument — keep it boring.
-fn is_tag(t: &str) -> bool {
-    t.len() > 1
-        && t.starts_with('v')
-        && t[1..]
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-}
-
 fn settings_rows(source: &str, effective: &crate::app_config::AppConfig) -> Vec<SettingRow> {
     let persisted_config = crate::app_config::parse(source)
         .and_then(|file| crate::app_config::resolve(&file, &Default::default()))
@@ -265,21 +224,13 @@ fn settings_rows(source: &str, effective: &crate::app_config::AppConfig) -> Vec<
                 .iter()
                 .find(|candidate| candidate.name == row.name)
                 .filter(|candidate| candidate.source == "file");
-            let initial = if row.name == "behavior.hide_windows" {
-                if file.is_some() {
-                    persisted_config
-                        .as_ref()
-                        .and_then(|config| config.hide_windows.clone())
-                        .unwrap_or_default()
-                } else {
-                    effective.hide_windows.clone().unwrap_or_default()
-                }
-            } else {
-                file.map(|candidate| candidate.value.clone())
-                    .unwrap_or_else(|| row.value.clone())
-            };
+            let initial = file.zip(persisted_config.as_ref()).map_or_else(
+                || row.initial(effective),
+                |(file, config)| file.initial(config),
+            );
             SettingRow {
                 name: row.name,
+                kind: row.kind,
                 persisted: file
                     .map(|candidate| candidate.value.clone())
                     .unwrap_or_else(|| "—".into()),
@@ -295,7 +246,7 @@ fn visible_settings_rows(
     settings: &Settings,
     effective: &crate::app_config::AppConfig,
 ) -> Vec<SettingRow> {
-    settings_rows(&settings.source, effective)
+    settings_rows(settings.source(), effective)
         .into_iter()
         .filter(|row| {
             settings.search.matches(&row.name) || settings.search.matches(setting_label(&row.name))
@@ -327,126 +278,13 @@ fn setting_label(name: &str) -> &str {
         .unwrap_or_else(|| name.rsplit('.').next().unwrap_or(name))
 }
 
-fn is_bool_setting(name: &str) -> bool {
-    matches!(
-        name,
-        "display.show_all_panes"
-            | "display.show_frame"
-            | "display.animate"
-            | "display.animate_text"
-            | "behavior.notifications"
-            | "behavior.auto_update"
-            | "tmux_management.enabled"
-            | "tmux_management.confirm_delete"
-            | "tmux_management.resume_agents"
-    ) || name
-        .strip_prefix("quick_launchers.")
-        .and_then(|name| name.split_once('.'))
-        .is_some_and(|(_, field)| field == "enabled")
-}
-
-fn setting_value(name: &str, buffer: &str) -> Result<String, String> {
-    let value = buffer.trim();
-    if name == "keys.sequence_timeout_ms" {
-        return value
-            .parse::<u64>()
-            .ok()
-            .filter(|ms| *ms > 0)
-            .map(|ms| ms.to_string())
-            .ok_or_else(|| "expected a positive integer".into());
-    }
-    if name.starts_with("keys.") {
-        let mut array = toml_edit::Array::new();
-        if value == "," {
-            array.push(value);
-        } else if !value.is_empty() {
-            for chord in value.split(',').map(str::trim) {
-                crate::app_config::KeyChord::parse(chord).map_err(str::to_string)?;
-                array.push(chord);
-            }
-        }
-        return Ok(toml_edit::Value::Array(array).to_string());
-    }
-    if name.starts_with("quick_launchers.") && name.ends_with(".args") {
-        let document = format!("args = {value}\n")
-            .parse::<toml_edit::DocumentMut>()
-            .map_err(|_| "expected a TOML array of strings".to_string())?;
-        let array = document
-            .get("args")
-            .and_then(toml_edit::Item::as_array)
-            .ok_or_else(|| "expected a TOML array of strings".to_string())?;
-        if array.iter().any(|item| item.as_str().is_none()) {
-            return Err("expected a TOML array of strings".into());
-        }
-        return Ok(toml_edit::Value::Array(array.clone())
-            .to_string()
-            .trim()
-            .to_string());
-    }
-    if is_bool_setting(name) {
-        return match value {
-            "true" | "false" => Ok(value.into()),
-            _ => Err("expected true or false".into()),
-        };
-    }
-    if name == "tmux_management.undo_history" {
-        let max = crate::app_config::MAX_UNDO_HISTORY;
-        return value
-            .parse::<u16>()
-            .ok()
-            .filter(|entries| *entries <= max)
-            .map(|entries| entries.to_string())
-            .ok_or_else(|| format!("expected 0..={max}"));
-    }
-    if matches!(name, "display.sidebar_width" | "display.popup_width")
-        || (name == "display.popup_height" && value != "auto")
-    {
-        let number = value
-            .parse::<u16>()
-            .ok()
-            .filter(|number| (1..=10000).contains(number))
-            .ok_or_else(|| "expected 1..=10000".to_string())?;
-        return Ok(number.to_string());
-    }
-    if name.starts_with("theme.colors.") {
-        if let Ok(color) = value.parse::<u8>() {
-            return Ok(color.to_string());
-        }
-    }
-    Ok(toml_edit::Value::from(value).to_string())
-}
-
-fn choices(name: &str) -> Option<&'static [&'static str]> {
-    match name {
-        "display.mode" => Some(&["split", "popup"]),
-        "display.sidebar_position" => Some(&["left", "right"]),
-        "display.agent_label" => Some(&["icon-text", "icon", "text"]),
-        "display.glyphs" => Some(&["rich", "plain"]),
-        "theme.base" => Some(&["dark", "light", "terminal"]),
-        _ if name.starts_with("quick_launchers.") && name.ends_with(".working_directory") => {
-            Some(&["selected", "tmux"])
-        }
-        _ => None,
-    }
-}
-
 /// Booleans flip in place instead of opening an editor.
 fn toggled_value(row: &SettingRow) -> Option<&'static str> {
-    is_bool_setting(&row.name).then_some(if row.initial == "true" {
+    (row.kind == ValueKind::Bool).then_some(if row.initial == "true" {
         "false"
     } else {
         "true"
     })
-}
-
-fn initial_setting_value(row: &SettingRow) -> String {
-    if matches!(row.initial.as_str(), "(unset)" | "(unbound)") {
-        return String::new();
-    }
-    if row.name.starts_with("theme.colors.") && row.initial == "terminal" {
-        return "default".into();
-    }
-    row.initial.clone()
 }
 
 fn select_move(
@@ -465,26 +303,15 @@ fn select_move(
     }
 }
 
-fn settings_state(
-    document: Result<(PathBuf, bool, String), crate::app_config::ConfigError>,
-) -> Settings {
-    let (path, source, existed, editable, message) = match document {
-        Ok((path, existed, source)) => (path, source, existed, true, None),
-        Err(error) => (
-            crate::app_config::config_path().unwrap_or_default(),
-            "version = 1\n".into(),
-            false,
-            false,
-            Some((true, error.to_string())),
-        ),
+fn settings_state(document: Result<Document, crate::app_config::ConfigError>) -> Settings {
+    let (document, message) = match document {
+        Ok(document) => (Some(document), None),
+        Err(error) => (None, Some((true, error.to_string()))),
     };
     Settings {
         sel: 0,
         scroll: 0,
-        source,
-        path,
-        existed,
-        editable,
+        document,
         edit: None,
         search: Search::default(),
         confirm: false,
@@ -519,7 +346,7 @@ fn render_settings(
         out.push_str(&format!("\nRevert to defaults?\n\nPersisted customizations will be removed.\nCLI and tmux overrides remain effective.\n\n{}", join(&[hint(Action::Jump, "confirm"), cancel])));
         return (clip_frame(&out, cols, rows.saturating_sub(1)), targets);
     }
-    if !settings.editable {
+    if settings.document.is_none() {
         if let Some((_, message)) = &settings.message {
             out.push_str(&format!("\nerror: {message}\n\n{back}"));
         }
@@ -528,6 +355,7 @@ fn render_settings(
     if let Some(SettingEdit {
         name,
         editor: Editor::TextEdit(edit),
+        ..
     }) = &settings.edit
     {
         out.push_str(&format!(
@@ -715,11 +543,14 @@ impl Sidebar {
         };
         let result = crate::app_config::document()
             .map_err(|error| error.to_string())
-            .and_then(|(path, existed, source)| {
-                let next =
-                    crate::app_config::edit_document(&source, "behavior.auto_update", Some(value))
-                        .map_err(|error| error.to_string())?;
-                self.apply_settings_source(&path, &source, existed, &next)
+            .and_then(|mut document| {
+                let next = crate::app_config::edit_document(
+                    &document.source,
+                    "behavior.auto_update",
+                    Some(value),
+                )
+                .map_err(|error| error.to_string())?;
+                self.apply_settings_source(&mut document, next)
             });
         let line = match result {
             Ok(()) => crate::autoupdate::picker_note(&self.plugin_dir),
@@ -734,13 +565,13 @@ impl Sidebar {
         (cols, rows): (usize, usize),
         primary: bool,
     ) -> (String, String) {
-        let top_bar = TopBar::new(&self.palette, self.plugin_selected, self.header_inherited);
+        let top_bar = TopBar::new(
+            &self.palette,
+            self.list.plugin_selected,
+            self.header_inherited,
+        );
         let header = |name| top_bar.overlay(name, cols);
         let muted = self.palette.muted_fg.fg("");
-        let idle = self.palette.idle_fg.fg("");
-        let working = self.palette.working_fg.fg("");
-        let blocked = self.palette.blocked_fg.fg("");
-        let done = self.palette.done_fg.fg("");
         let error = self.palette.error_fg.fg("2");
         let mut click_rows = String::new();
         let text = match &mut self.overlay {
@@ -824,39 +655,40 @@ impl Sidebar {
                     .filter(|(label, _)| !label.is_empty())
                     .map(|(label, what)| format!("{label:<8} {what}\n"))
                     .collect();
-                let glyphs = self.settings.settings.glyphs;
-                let (spinning, spins, blinks) = if self.settings.settings.animate {
-                    (glyphs.set().spinner[0], " (spinner)", " (blinks)")
+                let (spins, blinks) = if self.settings.settings.animate {
+                    (" (spinner)", " (blinks)")
                 } else {
-                    (glyphs.state("working"), "", "")
+                    ("", "")
                 };
-                let glyph = |state| glyphs.state(state);
+                // Show a steady example of each indicator, including during a blink.
+                let legend = super::animation::Clock::default();
+                let dot = |state| legend.dot(&self.settings.settings, &self.palette, state);
                 format!(
                     "{}\n\n\
 {E}[1mstatus{E}[0m\n\
- {idle}{}{E}[0m  idle\n\
- {working}{}{E}[0m  working{spins}\n\
- {blocked}{}{E}[0m  blocked, waiting for input{blinks}\n\
- {done}{}{E}[0m  done, not viewed yet{blinks}\n\n\
+ {}  idle\n\
+ {}  working{spins}\n\
+ {}  blocked, waiting for input{blinks}\n\
+ {}  done, not viewed yet{blinks}\n\n\
 {E}[1mkeys{E}[0m\n{keys}\n\
 {muted}press any key to return{E}[0m",
                     header("help"),
-                    glyph("idle"),
-                    spinning,
-                    glyph("blocked"),
-                    glyph("done"),
+                    dot("idle"),
+                    dot("working"),
+                    dot("blocked"),
+                    dot("done"),
                 )
             }
             Some(Overlay::Versions { sel, chosen }) => {
-                let cur = current_tag();
-                let tags = known_tags(&self.plugin_dir);
+                let cur = release::CURRENT_TAG;
+                let tags = picker_tags(&self.plugin_dir);
                 let ready = crate::autoupdate::ready_target(&self.plugin_dir);
                 let note = self
                     .update_note
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
-                *sel = picker_sel(&tags, &cur, chosen.as_deref(), *sel);
+                *sel = picker_sel(&tags, cur, chosen.as_deref(), *sel);
                 let mut text = format!("{}\n\n", header("versions"));
                 let mut targets = vec![None, Some(0), None];
                 targets.extend((1..=tags.len()).map(Some));
@@ -931,7 +763,7 @@ impl Sidebar {
                 }
                 // Dims from the last scan; restore re-checks tmux.
                 let mut live = crate::snapshot::Live::default();
-                for pane in &self.panes {
+                for pane in &self.list.panes {
                     live.windows
                         .insert((pane.session_name.clone(), pane.window_index));
                     live.ids.insert(pane.window_id.clone());
@@ -1017,7 +849,7 @@ impl Sidebar {
                     settings,
                     &self.settings.settings,
                     &self.palette,
-                    self.plugin_selected,
+                    self.list.plugin_selected,
                     &header("settings"),
                     cols,
                     rows,
@@ -1082,9 +914,9 @@ impl Sidebar {
                 mut sel,
                 mut chosen,
             } => {
-                let tags = known_tags(&self.plugin_dir);
-                let cur = current_tag();
-                sel = picker_sel(&tags, &cur, chosen.as_deref(), sel);
+                let tags = picker_tags(&self.plugin_dir);
+                let cur = release::CURRENT_TAG;
+                sel = picker_sel(&tags, cur, chosen.as_deref(), sel);
                 match mouse_key(&mut sel, key, tags.len() + 1) {
                     Key::Down => sel = (sel + 1).min(tags.len()),
                     Key::Up => sel = sel.saturating_sub(1),
@@ -1317,95 +1149,37 @@ impl Sidebar {
 
     fn apply_settings_source(
         &mut self,
-        path: &std::path::Path,
-        old_source: &str,
-        old_existed: bool,
-        source: &str,
+        document: &mut Document,
+        source: String,
     ) -> Result<(), String> {
-        let (current_path, current_existed, current_source) =
-            crate::app_config::document().map_err(|error| error.to_string())?;
-        if current_path != path || current_existed != old_existed || current_source != old_source {
-            return Err("configuration changed on disk; reopen settings".into());
-        }
-        let file = crate::app_config::parse(source).map_err(|error| error.to_string())?;
-        let options = self.mux.options().map_err(|error| error.to_string())?;
-        let next = self
-            .settings
-            .resolve(&file, &options)
-            .map_err(|error| error.to_string())?;
-        let old_file = crate::app_config::parse(old_source).map_err(|error| error.to_string())?;
-        let old = self
-            .settings
-            .resolve(&old_file, &options)
-            .map_err(|error| error.to_string())?;
-        crate::app_config::save_document(path, source).map_err(|error| error.to_string())?;
-        // Servers that route keys themselves follow the keymap.
-        let plugin_dir = self.plugin_dir.clone();
-        let install = |mux: &mut Box<dyn crate::mux::Multiplexer>, config| {
-            mux.install_keys(&plugin_dir, config)
-        };
-        let rollback = |mux: &mut Box<dyn crate::mux::Multiplexer>| -> Result<(), String> {
-            if old_existed {
-                crate::app_config::save_document(path, old_source)
-                    .map_err(|error| error.to_string())?;
-            } else if let Err(error) = std::fs::remove_file(path) {
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    return Err(error.to_string());
-                }
-            }
-            if !install(mux, &old) {
-                return Err("could not restore previous key tables".into());
-            }
-            Ok(())
-        };
-        if !install(&mut self.mux, &next) {
-            return Err(match rollback(&mut self.mux) {
-                Ok(()) => "could not apply settings; previous settings restored".into(),
-                Err(error) => format!("could not apply settings; rollback failed: {error}"),
-            });
-        }
-        let token = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos().to_string())
-            .unwrap_or_else(|_| "settings".into());
-        if self.mux.publish_reload(&token).is_err() {
-            return Err(match rollback(&mut self.mux) {
-                Ok(()) => "could not publish settings; previous settings restored".into(),
-                Err(error) => format!("could not publish settings; rollback failed: {error}"),
-            });
-        }
-        if next.auto_update && !old.auto_update {
-            crate::autoupdate::resumed(&self.plugin_dir);
-        }
-        let width_changed = next.sidebar_width != self.settings.settings.sidebar_width;
-        let position_changed = next.sidebar_position != self.settings.settings.sidebar_position;
-        self.settings.replace(file, next);
+        let position = self.settings.settings.sidebar_position;
+        let refreshed = document.apply(
+            source,
+            &mut self.settings,
+            self.mux.as_mut(),
+            &self.plugin_dir,
+        )?;
+        let position_changed = position != self.settings.settings.sidebar_position;
         // Popups leave this to the daemon, which sees the reload.
         // This overlay reinstalled the keys, so docking only moves the panes.
         if position_changed && self.daemon.is_some() {
             self.mux.dock(&self.plugin_dir, &self.settings.settings);
         }
-        if width_changed && self.daemon.is_some() {
+        if refreshed.width_changed && self.daemon.is_some() {
             let wopt = self.settings.settings.sidebar_width as usize;
             for m in self.mux.sidebar_panes().unwrap_or_default() {
                 let width = m.win_size.0.saturating_sub(2).max(1).min(wopt);
                 self.mux.resize_panes(&[(m.pane, width)]);
             }
         }
-        self.adopt_reload(crate::app_config::Refreshed {
-            width_changed,
-            reloaded: true,
-        });
+        self.adopt_reload(refreshed);
         Ok(())
     }
 
     fn settings_key(&mut self, key: Key) {
         let read_only = matches!(
             &self.overlay,
-            Some(Overlay::Settings(Settings {
-                editable: false,
-                ..
-            }))
+            Some(Overlay::Settings(Settings { document: None, .. }))
         );
         if read_only {
             if matches!(key, Key::AllStates | Key::Quit | Key::Close) {
@@ -1432,10 +1206,13 @@ impl Sidebar {
         let mut candidate = None;
         let mut close = false;
         if let Some(Overlay::Settings(settings)) = &mut self.overlay {
+            let Some(document) = &settings.document else {
+                return;
+            };
             settings.message = None;
             if settings.confirm {
                 match key {
-                    Key::Jump => match crate::app_config::revert_document(&settings.source) {
+                    Key::Jump => match crate::app_config::revert_document(&document.source) {
                         Ok(source) => candidate = Some(source),
                         Err(error) => settings.message = Some((true, error.to_string())),
                     },
@@ -1464,9 +1241,9 @@ impl Sidebar {
                         }
                     }
                     Key::Jump => {
-                        match setting_value(&edit.name, edit.editor.value()).and_then(|value| {
+                        match edit.kind.toml(edit.editor.value()).and_then(|value| {
                             crate::app_config::edit_document(
-                                &settings.source,
+                                &document.source,
                                 &edit.name,
                                 Some(&value),
                             )
@@ -1500,7 +1277,7 @@ impl Sidebar {
                         if let Some(row) = rows.get(settings.sel) {
                             if let Some(value) = toggled_value(row) {
                                 match crate::app_config::edit_document(
-                                    &settings.source,
+                                    &document.source,
                                     &row.name,
                                     Some(value),
                                 ) {
@@ -1510,15 +1287,7 @@ impl Sidebar {
                                     }
                                 }
                             } else {
-                                let value = initial_setting_value(row);
-                                let editor = choices(&row.name).map_or_else(
-                                    || Editor::TextEdit(TextEdit::new(value.clone())),
-                                    |options| Editor::Select(Select::new(&value, options)),
-                                );
-                                settings.edit = Some(SettingEdit {
-                                    name: row.name.clone(),
-                                    editor,
-                                });
+                                settings.edit = Some(row.edit());
                             }
                         }
                     }
@@ -1528,20 +1297,17 @@ impl Sidebar {
             }
         }
         if let Some(source) = candidate {
-            let (path, old_source, old_existed) = match &self.overlay {
-                Some(Overlay::Settings(settings)) => (
-                    settings.path.clone(),
-                    settings.source.clone(),
-                    settings.existed,
-                ),
-                _ => return,
+            let Some(Overlay::Settings(settings)) = &mut self.overlay else {
+                return;
             };
-            let result = self.apply_settings_source(&path, &old_source, old_existed, &source);
+            let Some(mut document) = settings.document.take() else {
+                return;
+            };
+            let result = self.apply_settings_source(&mut document, source);
             if let Some(Overlay::Settings(settings)) = &mut self.overlay {
+                settings.document = Some(document);
                 match result {
                     Ok(()) => {
-                        settings.source = source;
-                        settings.existed = true;
                         settings.edit = None;
                         settings.confirm = false;
                         settings.message = Some((false, "saved".into()));
@@ -1671,6 +1437,14 @@ fn clock(time: u64, now: u64) -> (String, String) {
 mod tests {
     use super::*;
 
+    fn empty_document() -> Document {
+        Document {
+            path: Default::default(),
+            existed: false,
+            source: "version = 1\n".into(),
+        }
+    }
+
     fn settings_header(cols: usize) -> String {
         TopBar::new(&crate::app_config::Palette::default(), false, false).overlay("settings", cols)
     }
@@ -1762,21 +1536,6 @@ mod tests {
     }
 
     #[test]
-    fn tags_compare_numerically_not_as_strings() {
-        assert!(newer_than("v0.1.7", "v0.1.6"));
-        assert!(!newer_than("v0.1.6", "v0.1.7")); // the bug the user hit
-        assert!(!newer_than("v0.1.7", "v0.1.7"));
-        assert!(newer_than("v0.2.0", "v0.1.99"));
-        assert!(newer_than("v1.0.0", "v0.99.99"));
-        // string order puts v0.1.10 before v0.1.9 — numbers must not
-        assert!(newer_than("v0.1.10", "v0.1.9"));
-        assert!(!newer_than("v0.1.9", "v0.1.10"));
-        // a shorter tag is the same as trailing zeros
-        assert!(!newer_than("v0.1", "v0.1.0"));
-        assert!(newer_than("v0.1.1", "v0.1"));
-    }
-
-    #[test]
     fn names_are_limited_by_characters_without_splitting_utf8() {
         let mut name = TextEdit::with_limit("界".repeat(127), 128);
         name.push("界x\n");
@@ -1801,28 +1560,22 @@ mod tests {
     }
 
     #[test]
-    fn update_notice_only_for_a_newer_release() {
-        let dir = std::env::temp_dir().join(format!("agenmux-test-{}", std::process::id()));
-        let file = dir.join("target/release/.agenmux-latest");
+    fn picker_limits_valid_releases_and_keeps_the_chosen_tag() {
+        let dir = std::env::temp_dir().join(format!("agenmux-picker-{}", std::process::id()));
+        let file = dir.join("target/release/.agenmux-tags");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-
-        assert_eq!(update_available(&dir), None); // no check has run yet
-        std::fs::write(&file, format!("{}\n", current_tag())).unwrap();
-        assert_eq!(update_available(&dir), None); // already on the newest
-        std::fs::write(&file, "v9.9.9\n").unwrap();
-        assert_eq!(update_available(&dir).as_deref(), Some("v9.9.9"));
-        // the notice rides the header: a newline would push every list line
-        // down one and break the click -> pane mapping
-        assert!(!update_available(&dir).unwrap().contains('\n'));
-        // the regression: any difference counted as an update, so a checkout
-        // ahead of every release advertised "↑" for the older tag behind it
-        std::fs::write(&file, "v0.0.1\n").unwrap();
-        assert_eq!(update_available(&dir), None);
-        // the tag is handed to update.sh as an argument
-        std::fs::write(&file, "v1.0.0; rm -rf /\n").unwrap();
-        assert_eq!(update_available(&dir), None);
-        std::fs::write(&file, "garbage\n").unwrap();
-        assert_eq!(update_available(&dir), None);
+        std::fs::write(&file, "vnext\nv9\nv8-rc1\nv7\n").unwrap();
+        let tags = picker_tags(&dir);
+        assert_eq!(tags, ["v9", "v8-rc1", "v7"]);
+        std::fs::write(
+            &file,
+            "v11\nvnext\nv10\nv9\nv8-rc1\nv7\nv6\nv5\nv4\nv3\nv2\nv1\n",
+        )
+        .unwrap();
+        let refreshed = picker_tags(&dir);
+        assert_eq!(refreshed.len(), 10);
+        assert_eq!(refreshed.last().unwrap(), "v2");
+        assert_eq!(picker_sel(&refreshed, "v9", Some(&tags[1]), 2), 4);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1830,7 +1583,7 @@ mod tests {
     fn settings_command_hints_follow_bindings_but_editor_hints_stay_fixed() {
         let file = crate::app_config::parse("[keys.normal]\ndown=['n']\nup=['p']\njump=['Tab']\nsearch=['?']\nhelp=[]\nreset=['x']\nclose=['z']\n").unwrap();
         let mut effective = crate::app_config::resolve(&file, &Default::default()).unwrap();
-        let mut settings = settings_state(Ok((PathBuf::new(), false, "version = 1\n".into())));
+        let mut settings = settings_state(Ok(empty_document()));
         let palette = crate::app_config::Palette::default();
         let render = |settings: &mut Settings, effective: &crate::app_config::AppConfig| {
             render_settings(
@@ -1861,15 +1614,16 @@ mod tests {
         let frame = render(&mut settings, &effective);
         assert!(frame.contains("Tab confirm · z/x cancel"), "{frame}");
         settings.confirm = false;
-        settings.editable = false;
+        settings.document = None;
         settings.message = Some((true, "invalid document".into()));
         let frame = render(&mut settings, &effective);
         assert!(frame.contains("z/x back"), "{frame}");
-        settings.editable = true;
+        settings.document = Some(empty_document());
         settings.message = None;
         settings.search.query.clear();
         settings.edit = Some(SettingEdit {
             name: "test".into(),
+            kind: ValueKind::Glob,
             editor: Editor::TextEdit(TextEdit::new("value".into())),
         });
         assert!(render(&mut settings, &effective).contains("Enter apply · Esc cancel"));
@@ -1896,10 +1650,7 @@ mod tests {
             let mut settings = Settings {
                 sel: 0,
                 scroll: 0,
-                source: "version = 1\n".into(),
-                path: PathBuf::new(),
-                existed: false,
-                editable: true,
+                document: Some(empty_document()),
                 edit: None,
                 search: Search::default(),
                 confirm: false,
@@ -1934,7 +1685,7 @@ mod tests {
                 );
                 assert!(saved.contains("saved"), "{saved}");
             }
-            settings.sel = settings_rows(&settings.source, &effective).len();
+            settings.sel = settings_rows(settings.source(), &effective).len();
             let (end, _) = render_settings(
                 &mut settings,
                 &effective,
@@ -1952,7 +1703,7 @@ mod tests {
     fn settings_search_matches_names_and_keeps_category_headers() {
         let effective =
             crate::app_config::resolve(&Default::default(), &Default::default()).unwrap();
-        let mut settings = settings_state(Ok((PathBuf::new(), false, "version = 1\n".into())));
+        let mut settings = settings_state(Ok(empty_document()));
         settings.search.query = "sidebar".into();
         let visible = visible_settings_rows(&settings, &effective);
         assert_eq!(
@@ -1980,11 +1731,11 @@ mod tests {
         assert_eq!(visible[0].name, "display.show_frame");
         assert_eq!(setting_group(&visible[0].name), "Display");
         assert_eq!(setting_label(&visible[0].name), "show_frame");
-        assert_eq!(choices(&visible[0].name), None);
+        assert_eq!(visible[0].kind.choices(), None);
         assert_eq!(visible[0].initial, "true");
         assert_eq!(toggled_value(&visible[0]), Some("false"));
         let toggled = crate::app_config::edit_document(
-            &settings.source,
+            settings.source(),
             &visible[0].name,
             toggled_value(&visible[0]),
         )
@@ -1995,17 +1746,29 @@ mod tests {
         assert!(!toggled.show_frame);
         let hidden = SettingRow {
             name: visible[0].name.clone(),
+            kind: visible[0].kind,
             persisted: "false".into(),
             initial: "false".into(),
             effective: "false".into(),
             source: "file".into(),
         };
         assert_eq!(toggled_value(&hidden), Some("true"));
-        let width = settings_rows(&settings.source, &effective)
+        let width = settings_rows(settings.source(), &effective)
             .into_iter()
             .find(|row| row.name == "display.sidebar_width")
             .unwrap();
         assert_eq!(toggled_value(&width), None);
+        assert!(matches!(width.edit().editor, Editor::TextEdit(_)));
+        assert_eq!(width.initial, "30");
+
+        settings.search.query = "glyphs".into();
+        let glyphs = visible_settings_rows(&settings, &effective);
+        let Editor::Select(mut choices) = glyphs[0].edit().editor else {
+            panic!("glyphs needs a choice of glyph sets");
+        };
+        assert_eq!(choices.value(), "rich");
+        choices.move_by(1);
+        assert_eq!(choices.value(), "plain");
 
         settings.search.query = "animate".into();
         let animations = visible_settings_rows(&settings, &effective);
@@ -2019,7 +1782,7 @@ mod tests {
         assert_eq!(setting_label(&animations[0].name), "animate");
         assert_eq!(setting_label(&animations[1].name), "animate_text");
         let text_off = crate::app_config::edit_document(
-            &settings.source,
+            settings.source(),
             &animations[1].name,
             toggled_value(&animations[1]),
         )
@@ -2028,7 +1791,7 @@ mod tests {
         .unwrap();
         assert!(text_off.animate && !text_off.animate_text);
         let disabled = crate::app_config::edit_document(
-            &settings.source,
+            settings.source(),
             &animations[0].name,
             toggled_value(&animations[0]),
         )
@@ -2052,49 +1815,13 @@ mod tests {
     }
 
     #[test]
-    fn settings_values_validate_and_revert_confirmation_names_overrides() {
-        assert_eq!(setting_value("display.sidebar_width", "44").unwrap(), "44");
-        assert_eq!(
-            setting_value("display.sidebar_width", "0044").unwrap(),
-            "44"
-        );
-        assert!(setting_value("display.sidebar_width", "0").is_err());
-        assert_eq!(
-            setting_value("keys.normal.down", "j, Down").unwrap(),
-            "[\"j\", \"Down\"]"
-        );
-        assert_eq!(setting_value("keys.normal.down", ",").unwrap(), "[\",\"]");
-        assert_eq!(
-            setting_value("keys.sequence_timeout_ms", " 3000 ").unwrap(),
-            "3000"
-        );
-        for invalid in ["0", "-1", "1.5", "j", ""] {
-            assert_eq!(
-                setting_value("keys.sequence_timeout_ms", invalid).unwrap_err(),
-                "expected a positive integer"
-            );
-        }
-        for (value, saved) in [(" 0 ", "0"), ("100", "100")] {
-            assert_eq!(
-                setting_value("tmux_management.undo_history", value).unwrap(),
-                saved
-            );
-        }
-        for invalid in ["101", "-1", "x", ""] {
-            assert_eq!(
-                setting_value("tmux_management.undo_history", invalid).unwrap_err(),
-                "expected 0..=100"
-            );
-        }
+    fn settings_revert_confirmation_names_overrides_and_preserves_raw_globs() {
         let effective =
             crate::app_config::resolve(&Default::default(), &Default::default()).unwrap();
         let mut settings = Settings {
             sel: 0,
             scroll: 0,
-            source: "version = 1\n".into(),
-            path: PathBuf::new(),
-            existed: false,
-            editable: true,
+            document: Some(empty_document()),
             edit: None,
             search: Search::default(),
             confirm: true,
@@ -2111,18 +1838,6 @@ mod tests {
         );
         assert!(frame.contains("Revert to defaults"));
         assert!(frame.contains("CLI and tmux overrides remain effective"));
-        assert_eq!(
-            setting_value("theme.colors.header_bg", "0007").unwrap(),
-            "7"
-        );
-        let unset = SettingRow {
-            name: "behavior.hide_windows".into(),
-            persisted: "—".into(),
-            initial: String::new(),
-            effective: "(unset)".into(),
-            source: "default".into(),
-        };
-        assert_eq!(initial_setting_value(&unset), "");
         let source = "[behavior]\nhide_windows = 'a\\b'\n";
         let raw_config = crate::app_config::parse(source)
             .and_then(|file| crate::app_config::resolve(&file, &Default::default()))
@@ -2131,8 +1846,8 @@ mod tests {
             .into_iter()
             .find(|row| row.name == "behavior.hide_windows")
             .unwrap();
-        assert_eq!(initial_setting_value(&raw_row), "a\\b");
-        let value = setting_value(&raw_row.name, &initial_setting_value(&raw_row)).unwrap();
+        assert_eq!(raw_row.initial, "a\\b");
+        let value = raw_row.kind.toml(&raw_row.initial).unwrap();
         let edited = crate::app_config::edit_document(source, &raw_row.name, Some(&value)).unwrap();
         let round_trip = crate::app_config::parse(&edited)
             .and_then(|file| crate::app_config::resolve(&file, &Default::default()))
@@ -2165,21 +1880,6 @@ mod tests {
             setting_label("quick_launchers.nvim.command"),
             "nvim.command"
         );
-        assert!(is_bool_setting("quick_launchers.nvim.enabled"));
-        assert_eq!(
-            choices("quick_launchers.nvim.working_directory"),
-            Some(["selected", "tmux"].as_slice())
-        );
-        assert_eq!(
-            setting_value(
-                "quick_launchers.custom.args",
-                "[\"two words\", \"quote's\"]"
-            )
-            .unwrap(),
-            "[\"two words\", \"quote's\"]"
-        );
-        assert!(setting_value("quick_launchers.custom.args", "[1]").is_err());
-
         let source = "[quick_launchers.nvim]\nargs = [\"--clean\"]\n";
         let effective = crate::app_config::resolve(
             &crate::app_config::parse(source).unwrap(),
@@ -2201,7 +1901,7 @@ mod tests {
             crate::app_config::resolve(&Default::default(), &Default::default()).unwrap();
         let error = crate::app_config::parse("[invalid").unwrap_err();
         let mut settings = settings_state(Err(error));
-        assert!(!settings.editable);
+        assert!(settings.document.is_none());
 
         let (frame, _) = render_settings(
             &mut settings,
@@ -2232,21 +1932,16 @@ mod tests {
             Some(-1)
         );
         assert_eq!(select_move(&Key::Text("q".into()), &effective.normal), None);
-        let sel = settings_rows("version = 1\n", &effective)
+        let rows = settings_rows("version = 1\n", &effective);
+        let sel = rows
             .iter()
             .position(|row| row.name == "display.mode")
             .unwrap();
         let mut settings = Settings {
             sel,
             scroll: 0,
-            source: "version = 1\n".into(),
-            path: PathBuf::new(),
-            existed: false,
-            editable: true,
-            edit: Some(SettingEdit {
-                name: "display.mode".into(),
-                editor: Editor::Select(Select::new("split", choices("display.mode").unwrap())),
-            }),
+            document: Some(empty_document()),
+            edit: Some(rows[sel].edit()),
             search: Search::default(),
             confirm: false,
             message: None,
@@ -2291,8 +1986,8 @@ mod tests {
     fn settings_mouse_selects_opens_searches_and_scrolls() {
         let effective =
             crate::app_config::resolve(&Default::default(), &Default::default()).unwrap();
-        let mut settings = settings_state(Ok((PathBuf::new(), false, "version = 1\n".into())));
-        let total = settings_rows(&settings.source, &effective).len() + 1;
+        let mut settings = settings_state(Ok(empty_document()));
+        let total = settings_rows(settings.source(), &effective).len() + 1;
 
         assert!(matches!(
             settings_mouse_key(&mut settings, Key::Select(2), total),

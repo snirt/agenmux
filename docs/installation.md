@@ -79,6 +79,10 @@ Existing installs keep working. `agents-mon.tmux`,
 `~/.config/tmux-agents-mon/agents/` are accepted as compatibility inputs;
 agenmux writes only canonical names. Canonical values win when both exist.
 
+The `agents-mon.tmux` entry point is scheduled for removal in v1.0.0.
+Change the filename at the end of your `run-shell` path to `agenmux.tmux`
+before upgrading. The plugin directory can keep its current name.
+
 | Legacy | Canonical |
 | --- | --- |
 | `agents-mon.tmux` | `agenmux.tmux` |

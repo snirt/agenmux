@@ -29,21 +29,126 @@ pub fn load() -> Result<FileConfig, ConfigError> {
     }
 }
 
-pub fn document() -> Result<(PathBuf, bool, String), ConfigError> {
+/// The file a user opened. Absence is distinct from an existing file with
+/// just the schema version, especially when undoing a failed first write.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Document {
+    pub path: PathBuf,
+    pub existed: bool,
+    pub source: String,
+}
+
+pub fn document() -> Result<Document, ConfigError> {
     let path = config_path().ok_or_else(|| {
         ConfigError::invalid(
             "file",
             "no absolute XDG_CONFIG_HOME or HOME configuration root",
         )
     })?;
-    match read_source_path(&path)? {
-        Some(source) => {
-            parse(&source)?;
-            Ok((path, true, source))
+    Document::read(path)
+}
+
+impl Document {
+    fn read(path: PathBuf) -> Result<Self, ConfigError> {
+        let source = read_source_path(&path)?;
+        if let Some(text) = &source {
+            parse(text)?;
         }
-        None => Ok((path, false, "version = 1\n".into())),
+        Ok(Self {
+            path,
+            existed: source.is_some(),
+            source: source.unwrap_or_else(|| "version = 1\n".into()),
+        })
+    }
+
+    pub(crate) fn apply(
+        &mut self,
+        source: String,
+        live: &mut LiveConfig,
+        mux: &mut dyn crate::mux::Multiplexer,
+        plugin_dir: &Path,
+    ) -> Result<Refreshed, String> {
+        if config_path().as_ref() != Some(&self.path) {
+            return Err(CHANGED_ON_DISK.into());
+        }
+        self.commit(source, live, mux, plugin_dir)
+    }
+
+    fn commit(
+        &mut self,
+        source: String,
+        live: &mut LiveConfig,
+        mux: &mut dyn crate::mux::Multiplexer,
+        plugin_dir: &Path,
+    ) -> Result<Refreshed, String> {
+        let file = parse(&source).map_err(|error| error.to_string())?;
+        let options = mux.options().map_err(|error| error.to_string())?;
+        let next = live
+            .resolve(&file, &options)
+            .map_err(|error| error.to_string())?;
+
+        // Check immediately before the atomic save, after any server I/O.
+        let current = read_source_path(&self.path).map_err(|error| error.to_string())?;
+        if current.as_deref() != self.existed.then_some(self.source.as_str()) {
+            return Err(CHANGED_ON_DISK.into());
+        }
+        save_document(&self.path, &source).map_err(|error| error.to_string())?;
+
+        let failure = if !mux.install_keys(plugin_dir, &next) {
+            Some("could not apply settings")
+        } else if mux.publish_reload(&reload_token()).is_err() {
+            Some("could not publish settings")
+        } else {
+            None
+        };
+        if let Some(reason) = failure {
+            // Key installation can fail halfway through. Try both repairs
+            // even if one fails. The running settings still own the old keys.
+            let restored = self.restore(&source);
+            let keys = mux.install_keys(plugin_dir, &live.settings);
+            let detail = match (restored, keys) {
+                (Ok(()), true) => "previous settings restored".into(),
+                (Ok(()), false) => "rollback failed: could not restore previous key tables".into(),
+                (Err(error), true) => format!("rollback failed: {error}"),
+                (Err(error), false) => {
+                    format!("rollback failed: {error}; could not restore previous key tables")
+                }
+            };
+            return Err(format!("{reason}; {detail}"));
+        }
+        if next.auto_update && !live.settings.auto_update {
+            crate::autoupdate::resumed(plugin_dir);
+        }
+        let width_changed = next.sidebar_width != live.settings.sidebar_width;
+        live.replace(file, next);
+        // The next edit must compare against this save, even if the file
+        // didn't exist when the user opened Settings.
+        self.source = source;
+        self.existed = true;
+        Ok(Refreshed {
+            width_changed,
+            reloaded: true,
+        })
+    }
+
+    fn restore(&self, written: &str) -> Result<(), String> {
+        // A subsequent external edit belongs to its author, even on failure.
+        let current = read_source_path(&self.path).map_err(|error| error.to_string())?;
+        if current.as_deref() == self.existed.then_some(self.source.as_str()) {
+            return Ok(());
+        }
+        if current.as_deref() != Some(written) {
+            return Err(CHANGED_ON_DISK.into());
+        }
+        if self.existed {
+            save_document(&self.path, &self.source).map_err(|error| error.to_string())
+        } else {
+            fs::remove_file(&self.path).map_err(|error| error.to_string())
+        }
     }
 }
+
+const CHANGED_ON_DISK: &str = "configuration changed on disk; reopen settings";
 
 fn document_error(reason: impl Into<String>) -> ConfigError {
     ConfigError::invalid("document", reason)
@@ -115,7 +220,7 @@ pub fn edit_document(source: &str, name: &str, value: Option<&str>) -> Result<St
         .and_then(|name| name.split_once('.'))
         .filter(|(id, field)| {
             valid_launcher_id(id)
-                && QUICK_LAUNCHER_FIELDS.contains(field)
+                && settings::LAUNCHER_FIELDS.iter().any(|f| f.name == *field)
                 && (matches!(*id, "nvim" | "lazygit")
                     || file
                         .quick_launchers
@@ -308,6 +413,7 @@ pub fn load_path(path: &Path) -> Result<FileConfig, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mux::fake::FakeMux;
     use std::os::unix::fs::symlink;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -327,6 +433,150 @@ mod tests {
     impl Drop for Temp {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn live_config(doc: &Document, mux: &FakeMux) -> LiveConfig {
+        let file = parse(&doc.source).unwrap();
+        let config = resolve_cli(&file, &mux.options, Some("popup")).unwrap();
+        let mut live = LiveConfig::new(config.clone());
+        live.replace(file, config);
+        live
+    }
+
+    #[test]
+    fn apply_and_revert_keep_comments_and_resolve_live_overrides() {
+        let dir = Temp::new();
+        let path = dir.0.join("config.toml");
+        let mut mux = FakeMux::default();
+        mux.options.insert("@agenmux-width".into(), "55".into());
+        fs::write(
+            &path,
+            "# keep\nversion = 1\n[display]\nsidebar_width = 44\n",
+        )
+        .unwrap();
+        let mut doc = Document::read(path.clone()).unwrap();
+        let mut live = live_config(&doc, &mux);
+        let edit = edit_document(&doc.source, "keys.normal.help", Some("[]")).unwrap();
+        let edit = edit_document(&edit, "display.animate_text", Some("false")).unwrap();
+        let refreshed = doc.commit(edit, &mut live, &mut mux, &dir.0).unwrap();
+        assert!(refreshed.reloaded && !refreshed.width_changed);
+        assert!(!live.settings.animate_text);
+        assert!(live.settings.normal[&Action::Help].is_empty());
+        assert_eq!(live.settings.mode, DisplayMode::Popup);
+        assert_eq!(live.settings.sidebar_width, 55);
+        assert_eq!(live.settings.sources["display.animate_text"], "file");
+        assert_eq!(mux.key_installs, [live.settings.clone()]);
+        assert_eq!(mux.log.borrow().as_slice(), ["publish reload"]);
+        assert_eq!(doc, Document::read(path.clone()).unwrap());
+        assert!(doc.source.contains("# keep"));
+        assert!(doc.source.contains("sidebar_width = 44"));
+        let reverted = revert_document(&doc.source).unwrap();
+        doc.commit(reverted, &mut live, &mut mux, &dir.0).unwrap();
+        assert!(live.settings.animate_text);
+        assert!(!live.settings.normal[&Action::Help].is_empty());
+        assert_eq!(live.settings.sources["display.animate_text"], "default");
+        assert_eq!(live.settings.sidebar_width, 55);
+        assert_eq!(live.settings.mode, DisplayMode::Popup);
+        assert_eq!(mux.key_installs[1], live.settings);
+        assert_eq!(mux.log.borrow().len(), 2);
+        assert!(fs::read_to_string(path)
+            .unwrap()
+            .starts_with("# keep\nversion = 1"));
+    }
+
+    #[test]
+    fn an_open_editor_keeps_its_last_successful_save_after_a_failed_edit() {
+        let dir = Temp::new();
+        let path = dir.0.join("config.toml");
+        let mut doc = Document::read(path.clone()).unwrap();
+        let mut mux = FakeMux::default();
+        let mut live = live_config(&doc, &mux);
+        let first = edit_document(&doc.source, "keys.normal.help", Some("[]")).unwrap();
+        doc.commit(first, &mut live, &mut mux, &dir.0).unwrap();
+        let saved = Document::read(path.clone()).unwrap();
+        assert!(saved.existed);
+        assert_eq!(doc, saved);
+
+        let next = edit_document(&doc.source, "display.sidebar_width", Some("42")).unwrap();
+        mux.fail_publish = true;
+        assert!(doc
+            .commit(next.clone(), &mut live, &mut mux, &dir.0)
+            .is_err());
+        assert_eq!(doc, saved);
+        assert_eq!(Document::read(path.clone()).unwrap(), saved);
+        assert_eq!(live.settings.sidebar_width, 30);
+        assert!(mux.key_installs.last().unwrap().normal[&Action::Help].is_empty());
+
+        mux.fail_publish = false;
+        let refreshed = doc.commit(next, &mut live, &mut mux, &dir.0).unwrap();
+        assert!(refreshed.width_changed);
+        assert_eq!(live.settings.sidebar_width, 42);
+        assert_eq!(doc, Document::read(path).unwrap());
+    }
+
+    #[test]
+    fn invalid_and_concurrent_edits_leave_the_file_and_live_keys_alone() {
+        let dir = Temp::new();
+        let path = dir.0.join("config.toml");
+        let mut doc = Document::read(path.clone()).unwrap();
+        let mut mux = FakeMux::default();
+        let mut live = live_config(&doc, &mux);
+        let before = live.settings.clone();
+        let invalid = "[display]\nsidebar_width = 0";
+        assert!(doc
+            .commit(invalid.into(), &mut live, &mut mux, &dir.0)
+            .is_err());
+        assert!(!path.exists());
+        let next = edit_document(&doc.source, "behavior.auto_update", Some("false")).unwrap();
+        // A file created since opening conflicts even when its bytes match.
+        fs::write(&path, &doc.source).unwrap();
+        assert_eq!(
+            doc.commit(next.clone(), &mut live, &mut mux, &dir.0)
+                .unwrap_err(),
+            CHANGED_ON_DISK
+        );
+        let mut doc = Document::read(path.clone()).unwrap();
+        fs::write(&path, "# other writer\n").unwrap();
+        assert!(doc.restore(&next).is_err());
+        assert_eq!(
+            doc.commit(next, &mut live, &mut mux, &dir.0).unwrap_err(),
+            CHANGED_ON_DISK
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), "# other writer\n");
+        assert_eq!(live.settings, before);
+        assert!(mux.key_installs.is_empty() && mux.log.borrow().is_empty());
+    }
+
+    #[test]
+    fn key_or_reload_failure_restores_the_file_and_last_running_keymap() {
+        for existed in [false, true] {
+            for fail_publish in [false, true] {
+                let dir = Temp::new();
+                let path = dir.0.join("config.toml");
+                if existed {
+                    fs::write(&path, "# previous\n[keys.normal]\nhelp = ['?']\n").unwrap();
+                }
+                let mut doc = Document::read(path.clone()).unwrap();
+                let mut mux = FakeMux {
+                    fail_next_install: !fail_publish,
+                    fail_publish,
+                    ..Default::default()
+                };
+                let mut live = live_config(&doc, &mux);
+                let before = live.settings.clone();
+                let next = edit_document(&doc.source, "keys.normal.help", Some("[]")).unwrap();
+                let next = edit_document(&next, "behavior.auto_update", Some("false")).unwrap();
+                let error = doc.commit(next, &mut live, &mut mux, &dir.0).unwrap_err();
+                assert!(error.ends_with("previous settings restored"), "{error}");
+                assert_eq!(Document::read(path).unwrap(), doc);
+                assert_eq!(live.settings, before);
+                assert_eq!(mux.key_installs.len(), 2);
+                assert!(mux.key_installs[0].normal[&Action::Help].is_empty());
+                assert!(!mux.key_installs[0].auto_update);
+                assert_eq!(mux.key_installs[1], before);
+                assert_eq!(mux.log.borrow().len(), usize::from(fail_publish));
+            }
         }
     }
 

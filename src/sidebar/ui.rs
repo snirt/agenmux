@@ -1,4 +1,26 @@
 use super::E;
+use unicode_width::UnicodeWidthStr;
+
+/// Terminal cells one text unit occupies: 0 for combining marks and other
+/// zero-width code points, 2 for East Asian wide characters and emoji, 1
+/// otherwise. A unit is one character, or a character followed by U+FE0F:
+/// tmux draws such an emoji presentation sequence in two cells even when the
+/// base character is narrow on its own.
+pub(super) fn cell_width(unit: &str) -> usize {
+    if unit.ends_with('\u{FE0F}') && unit.chars().count() == 2 {
+        return 2;
+    }
+    unit.width()
+}
+
+/// Take the next text unit: the character plus a directly following U+FE0F.
+pub(super) fn next_unit(c: char, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
+    let mut unit = String::from(c);
+    if let Some(selector) = chars.next_if_eq(&'\u{FE0F}') {
+        unit.push(selector);
+    }
+    unit
+}
 
 pub(super) struct TopBar<'a> {
     palette: &'a crate::app_config::Palette,

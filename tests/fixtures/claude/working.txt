@@ -1,0 +1,15 @@
+⏺ Update(src/example.rs)
+  ⎿  Added 3 lines, removed 4 lines
+
+  Thought for 1m 37s
+
+  Running 1 shell command…
+  ⎿  $ run-tests
+
+✽ Processing… (20m 29s · ↓ 45.4k tokens)
+
+─────────────────────────────────────────────────────────────────────────────── project ──
+❯
+──────────────────────────────────────────────────────────────────────────────────────────
+  project  main
+  -- INSERT -- ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents

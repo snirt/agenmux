@@ -28,7 +28,7 @@ prepare_tmux_conf() {
 
 case "${1:-test}" in
 test)
-  bash tests/sanity.sh
+  bash tests/sh/sanity.sh
   ;;
 use)
   export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/agenmux-target}"

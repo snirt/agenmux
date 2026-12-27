@@ -1,0 +1,14 @@
+⚠ Automatic approval review: read-only command
+✔ Auto-reviewer approved the command this time
+
+• Ran example
+  └ Complete
+
+• Finished the sample task.
+
+─ Worked for 2m 13s ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+›
+
+  gpt-5.5 medium · project
